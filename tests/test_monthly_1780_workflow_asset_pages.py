@@ -21,6 +21,7 @@ from app.monthly_report_docx import assemble_docx
 from app.monthly_report_import import inspect_docx
 from app.monthly_report_model import (ReportDraft, ReportPeriod, ReportTable, ResolvedBlock,
                                       known_sections, synthetic_profiles)
+from app.monthly_report_native_layout import build_native_docx
 from app.monthly_report_organization_page_policy import separate_current_diagrams
 from app.monthly_report_section_uploads import SECTION_UPLOADS, prepare_section_pages
 from app.monthly_report_start_import import analyze_starting_report, automatic_section_plans
@@ -152,3 +153,52 @@ def test_uploaded_asset_tracker_pages_print_before_the_asset_list(monkeypatch, t
     pictures = [i for i, node in enumerate(body) if node.findall(".//" + qn("w:drawing"))]
     tables = [i for i, node in enumerate(body) if node.tag == qn("w:tbl")]
     assert pictures and tables and pictures[-1] < tables[-1]
+
+
+def test_uploaded_asset_pages_print_before_the_list_in_a_saved_design(tmp_path):
+    """Native export: the design holds the list table but no picture frame.
+
+    The uploaded asset page must still print before the list (#1780), not
+    after the table the design already had.
+    """
+    profile = synthetic_profiles()[0]
+    raw = _png("blue")
+    reference = sha256(raw).hexdigest() + ".png"
+    table = ReportTable(("Campus", "Description", "Designation", "End of Useful Life"),
+                        ((profile.facilities[0].title, "Synthetic pump", "P-1", "2031"),),
+                        "synthetic:assets")
+    block = approve_all_assets(ResolvedBlock(
+        "end_of_life", "This month", asset_hashes=(reference,),
+        asset_captions=("Asset tracker page",), asset_provenance=((reference, ()),),
+        extra_tables=(table,)))
+    sections = tuple(replace(section, blocks=tuple(
+        replace(part, required=False) for part in section.blocks))
+        for section in known_sections())
+    draft = ReportDraft(profile, ReportPeriod(2026, 11), "Synthetic Editor", sections,
+                        (ResolvedBlock("capital_renewal", "This month",
+                                       text="Synthetic renewal note."), block))
+    for label in ("Contract Asset List", "Contract asset end of useful life schedule"):
+        document = Document()
+        document.add_heading(profile.facilities[0].title, 0)
+        document.add_paragraph("Operations and Maintenance Monthly Review")
+        document.add_paragraph("October 2026")
+        document.add_heading("9. Priority Capital Renewal List", 1)
+        document.add_paragraph(label)
+        design_table = document.add_table(rows=2, cols=4)
+        for cell, value in zip(design_table.rows[0].cells, table.columns):
+            cell.text = value
+        for cell, value in zip(design_table.rows[1].cells, table.rows[0]):
+            cell.text = value
+        document.add_heading("10. Pending & Declined Proposals", 1)
+        document.add_paragraph("Synthetic proposals line.")
+        path = tmp_path / "saved-design.docx"
+        document.save(path)
+        output = build_native_docx(draft, path, asset_loader=lambda ref: raw)
+        body = list(Document(BytesIO(output)).element.body.iterchildren())
+        texts = ["".join(node.text or "" for node in element.iter(qn("w:t"))).strip()
+                 for element in body]
+        pictures = [i for i, node in enumerate(body) if node.findall(".//" + qn("w:drawing"))]
+        tables = [i for i, node in enumerate(body) if node.tag == qn("w:tbl")]
+        assert len(pictures) == len(tables) == 1
+        assert texts.index(label) < pictures[0] < tables[0]
+        assert "Synthetic pump" in texts[tables[0]]
