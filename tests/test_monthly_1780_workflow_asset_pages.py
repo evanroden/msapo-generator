@@ -413,3 +413,29 @@ def test_a_table_moved_under_its_heading_keeps_with_it():
     _follow_anchors([heading._p], [(("Synthetic list title", [table._tbl]), None)])
     assert heading._p.pPr.find(qn("w:keepNext")) is not None
     assert heading._p.getnext() is table._tbl
+
+
+def test_a_list_title_whose_table_does_not_carry_starts_fresh(tmp_path):
+    """A title carries only with the asset table it heads; alone it would print as an orphan."""
+    profile = synthetic_profiles()[0]
+    document = Document()
+    document.add_paragraph(profile.facilities[0].title)
+    document.add_paragraph("Operations and Maintenance Monthly Review")
+    document.add_paragraph("October 2026")
+    document.add_heading("11. Training Summary", 1)
+    document.add_paragraph("A synthetic operator completed a synthetic course in October 2026.")
+    document.add_paragraph("Contract Asset List – Synthetic Exhibit, Covered Equipment")
+    table = document.add_table(rows=2, cols=2)
+    for row, values in zip(table.rows, (["Description", "Campus"], ["Synthetic pump", profile.facilities[0].title])):
+        for cell, value in zip(row.cells, values):
+            cell.text = value
+    path = tmp_path / "synthetic-starting.docx"
+    document.save(path)
+    inspection = inspect_docx(Path(path))
+    heading = next(item.id for item in inspection.items
+                   if item.kind == "text" and item.text.startswith("Contract Asset List"))
+    analysis = analyze_starting_report(inspection, profile, ReportPeriod(2026, 11))
+    training = automatic_section_plans(inspection, analysis, profile=profile,
+                                       period=ReportPeriod(2026, 11))["training"]
+    assert heading not in training["selected"]
+    assert "standing_asset_list" not in training
