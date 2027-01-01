@@ -1074,9 +1074,10 @@ def _lab_result_table(text):
 
     The narrow detector looks for one "label: value" line, which these rarely
     print, so the page was never offered and a Legionella certificate went
-    missing (#1780). A non-pH lab label is enough to offer the page for the
-    same look at the original; it is never included without that review. A
-    bare "PH" stays out because it is also a phone label.
+    missing (#1780). A non-pH lab label is enough to offer a readable page
+    for the same look at the original; it is never included without that
+    review. A bare "PH" stays out because it is also a phone label, and a
+    page that needs its picture read is left for the person to choose.
     """
     return bool(_LAB_RESULT_SHAPE.search(text))
 
@@ -1181,7 +1182,8 @@ def suggested_pages(source):
             # original page that the result already needs, so it is no reason
             # to leave the page out of what is offered for that review.
             if (kind in {"review", "signature"} and _water_measurement_suggestible(text)
-                    or kind == "review" and _lab_result_table(text)) and not is_near_blank(text):
+                    or kind == "review" and number not in source.needs_vision
+                    and _lab_result_table(text)) and not is_near_blank(text):
                 suggested.append(number)
             continue
         if (kind == "technical" or kind == "review" and _signed_ph_result(text)) and not is_near_blank(text):
