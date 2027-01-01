@@ -66,6 +66,7 @@ _STATIC = {
     "rate trend", "thermal services requirements and capacity", "client services calls",
     "equipment performance issues", "issues identified", "training provided",
     "rejected quotes", "pending quotes", "contract asset end of useful life schedule",
+    "contract asset list",
 }
 _DEFAULT_TEXT = {"organization": "contact_matrix", "activity": "activity_summary",
                  "scorecards": "utility_analysis", "mbcx": "mbcx_report",

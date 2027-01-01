@@ -25,7 +25,19 @@ _INTRODUCES = {
     "client services calls": "service_calls", "issues identified": "equipment_issues",
     "training provided": "training_summary", "rejected quotes": "proposals", "pending quotes": "proposals",
     "contract asset end of useful life schedule": "end_of_life",
+    "contract asset list": "end_of_life",
 }
+
+
+def _kind_order(key, kind):
+    """Asset tracker pages print before the Contract Asset List (#1780).
+
+    Every other part prints its table before its pictures; the asset list is
+    the exception, so its pictures rank between its words and its table.
+    """
+    if key == "end_of_life" and kind == PICTURE:
+        return (TEXT + TABLE) / 2
+    return kind
 
 
 def _text(node):
@@ -54,7 +66,7 @@ class PartPlaces:
         """Record that the design itself holds this part here."""
         owner, index = self.order.get(key, ("", 0))
         if owner == section:
-            self.known[section].append((element, (index, kind)))
+            self.known[section].append((element, (index, _kind_order(key, kind))))
 
     def holds_label(self, element, section):
         key = _INTRODUCES.get(_text(element).casefold())
@@ -64,7 +76,7 @@ class PartPlaces:
     def reserve(self, key, kind):
         """Hold this part's place until its reviewed content is written there."""
         section, part = self.order[key]
-        rank = (part, kind)
+        rank = (part, _kind_order(key, kind))
         at = {node: index for index, node in enumerate(self.body)}
         known = sorted(((at[node], other, node) for node, other in self.known[section] if node in at),
                        key=lambda entry: entry[0])

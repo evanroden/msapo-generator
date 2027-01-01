@@ -91,29 +91,46 @@ def _ensure_page_start(body, root, *, title_words=(), force=False):
         anchor.addprevious(paragraph)
 
 
-def separate_current_diagrams(body, chart_roots, workflow_roots):
-    """Start charts and their following workflows cleanly without rearranging content.
+_WORKFLOW_TITLES = (
+    "business hours workflow", "business-hours workflow",
+    "after hours workflow", "after-hours workflow",
+    "business-hours outage procedure", "business hours outage procedure",
+    "after-hours outage procedure", "after hours outage procedure",
+    "daytime outage procedure", "workflow diagram", "outage workflow",
+)
 
-    Existing native source page boundaries and intentional later slide-pair
-    placement are preserved; only the first page start is normalized.
+
+def separate_current_diagrams(body, chart_roots, workflow_roots):
+    """Start charts and each following workflow cleanly, without rearranging.
+
+    The hand-made reports give each outage workflow its own page (#1780
+    item 7), so a workflow that follows another diagram starts a new page
+    unless a source page boundary already separates them. The first
+    diagram may still share its section heading page.
     """
     nodes = list(body)
-    charts = [node for node in chart_roots if node.getparent() is body]
-    workflows = [node for node in workflow_roots if node.getparent() is body]
-    if not charts:
-        return
-    first_chart = min(charts, key=nodes.index)
-    _ensure_page_start(body, first_chart, title_words=_CHART_TITLES)
-    nodes = list(body)
-    last_chart = max(charts, key=nodes.index)
-    following = [node for node in workflows if nodes.index(node) > nodes.index(last_chart)]
-    if not following:
-        return
-    first = min(following, key=nodes.index)
-    between = nodes[nodes.index(last_chart) + 1:nodes.index(first)]
-    if not any(_is_page_boundary(node) for node in between):
-        _ensure_page_start(body, first, title_words=(
-            "business hours workflow", "business-hours workflow",
-            "after hours workflow", "after-hours workflow",
-            "workflow diagram", "outage workflow",
-        ), force=True)
+    charts = [node for node in dict.fromkeys(chart_roots) if node.getparent() is body]
+    workflows = [node for node in dict.fromkeys(workflow_roots) if node.getparent() is body]
+    if charts:
+        _ensure_page_start(body, min(charts, key=nodes.index), title_words=_CHART_TITLES)
+    order = {node: index for index, node in enumerate(body)}
+    diagrams = sorted((*charts, *workflows), key=order.__getitem__)
+    for workflow in sorted(workflows, key=order.__getitem__):
+        order = {node: index for index, node in enumerate(body)}
+        earlier = [node for node in diagrams if order[node] < order[workflow]]
+        if not earlier:
+            continue
+        previous = earlier[-1]
+        # Only a boundary after the preceding diagram separates the two:
+        # its own pageBreakBefore starts its page, it does not end it.
+        # A section closing on that diagram does end its page.
+        anchor = workflow
+        title = workflow.getprevious()
+        if (title is not None and title.tag == qn("w:p")
+                and _plain_text(title) in _WORKFLOW_TITLES):
+            anchor = title
+        between = list(body)[order[previous] + 1:order[anchor]]
+        separated = (previous.find(".//" + qn("w:sectPr")) is not None
+                     or any(_is_page_boundary(node) for node in between))
+        if not separated:
+            _ensure_page_start(body, workflow, title_words=_WORKFLOW_TITLES, force=True)
