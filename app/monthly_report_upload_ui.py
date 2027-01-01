@@ -529,6 +529,21 @@ def _remaining_image_budget(profile, attached_blocks, scope_draft, accepted):
     return max(0, MAX_PREPARED_IMAGES_BYTES - used)
 
 
+def _use_new_reading(before, contents):
+    """A file's own form may have been drawn further up this page, before some of its pages were read again."""
+    forms = st.session_state.get("_monthly_source_detail_forms")
+    if isinstance(forms, dict):
+        forms.update({content.source.id: content.source for content in contents
+                      if content.source.id in forms and before.get(content.source.id) != content.source})
+
+
+def _show_upload_messages(messages):
+    """What a selection still needs; a scan that now has its text is not a warning."""
+    from app.monthly_report_streamed_upload import upload_notice
+    for message in messages:
+        (st.success if str(message).startswith("Read again:") else st.warning)(upload_notice(message))
+
+
 def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, field, *, retain_accepted=False,
                    attached_blocks=None, included_source_ids=(), show_intake=True, selected_source_id=None,
                    visible=True, scope_draft=None, shown_source_page=None, section_page_owners=()):
@@ -558,7 +573,9 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
                                  accept_multiple_files=True, key=upload_key, **evidence_upload_options())
         if st.button("Read monthly files", disabled=not upload, key=prefix + "_read_sources"):
             before = {content.source.sha256 for content in contents}
+            from app.monthly_report_read_again import readable_again
             from app.monthly_report_streamed_upload import ingest_uploaded_selection
+            readable = readable_again(contents, attached_blocks) if attached_blocks is not None else frozenset()
             with st.status("Processing selected source files…", expanded=True) as status:
                 progress_text = st.empty()
                 progress_bar = st.progress(0.0)
@@ -575,7 +592,7 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
 
                 contents, messages, receipts = ingest_uploaded_selection(
                     profile, upload, contents, on_progress=on_progress,
-                    on_checkpoint=checkpoint)
+                    on_checkpoint=checkpoint, readable=readable)
                 st.session_state[key] = contents
                 st.session_state[key + "_messages"] = messages
                 st.session_state[key + "_upload_receipts"] = receipts
@@ -634,10 +651,10 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
     # Messages unrelated to the already displayed file receipt (for example,
     # a previously saved original that is now unavailable) still need review.
     receipt_messages = {receipt[2] for receipt in st.session_state.get(key + "_upload_receipts", ())}
-    from app.monthly_report_streamed_upload import email_reading_notices, upload_notice
-    for message in st.session_state.get(key + "_messages", ()):
-        if message not in receipt_messages and not message.startswith(("Duplicate skipped:", "Saved source restored:")):
-            st.warning(upload_notice(message))
+    from app.monthly_report_streamed_upload import email_reading_notices
+    _show_upload_messages(message for message in st.session_state.get(key + "_messages", ())
+                          if message not in receipt_messages
+                          and not message.startswith(("Duplicate skipped:", "Saved source restored:")))
     for notice in email_reading_notices(contents):
         st.warning(notice)
     if contents and st.session_state.get(month_notice_key):
@@ -1690,8 +1707,9 @@ def render_section_uploads(profile: ReportProfile, period: ReportPeriod, prefix:
         picked = tuple((name, stream) for name, stream, _ in identified)
         signature = _signature([(name, digest) for name, _, digest in identified])
         if picked and st.session_state.get(local_key + "_read") != signature:
-            before = {c.source.id for c in contents}
+            before = {c.source.id: c.source for c in contents}
             owners = source_destinations(contents, bindings, blocks)
+            from app.monthly_report_read_again import readable_again
             from app.monthly_report_streamed_upload import ingest_uploaded_selection
 
             def checkpoint(updated):
@@ -1705,8 +1723,9 @@ def render_section_uploads(profile: ReportProfile, period: ReportPeriod, prefix:
                 contents, messages, _ = ingest_uploaded_selection(
                     profile, (stream for _, stream in picked), contents,
                     expected_hashes=(digest for _, _, digest in identified),
-                    on_checkpoint=checkpoint)
+                    on_checkpoint=checkpoint, readable=readable_again(contents, blocks))
             messages = list(messages)
+            _use_new_reading(before, contents)
             fresh_ids = tuple(c.source.id for c in contents if c.source.id not in before)
             for content in contents:
                 if content.source.id not in before:
@@ -1753,9 +1772,8 @@ def render_section_uploads(profile: ReportProfile, period: ReportPeriod, prefix:
             if st.button("Use in " + title, key=local_key + "_use_saved"):
                 bindings[chosen] = destination
                 st.session_state[key + "_section_routes"] = bindings
-    from app.monthly_report_streamed_upload import email_reading_notices, upload_notice
-    for message in st.session_state.get(local_key + "_messages", ()):
-        st.warning(upload_notice(message))
+    from app.monthly_report_streamed_upload import email_reading_notices
+    _show_upload_messages(st.session_state.get(local_key + "_messages", ()))
     scoped = section_contents(contents, destination, bindings, blocks)
     for notice in email_reading_notices(scoped):
         st.warning(notice)
@@ -2488,11 +2506,15 @@ def render_structured_uploads(profile, period, prefix, field, destination, *, bl
     # an old completed read must never apply in the same render that replaces
     # its source with different bytes.
     if picked and st.session_state.get(local_key + "_read") != signature:
+        from app.monthly_report_read_again import readable_again
         from app.monthly_report_streamed_upload import ingest_uploaded_selection
+        before = {content.source.id: content.source for content in contents}
         contents, messages, receipts = ingest_uploaded_selection(
             profile, (stream for _, stream in picked), contents,
             expected_hashes=(digest for _, _, digest in identified),
-            on_checkpoint=lambda updated: st.session_state.__setitem__(evidence_key, updated))
+            on_checkpoint=lambda updated: st.session_state.__setitem__(evidence_key, updated),
+            readable=readable_again(contents, blocks))
+        _use_new_reading(before, contents)
         # An old reader result cannot use the earlier digest when a chooser
         # stream changed between identification and staging in this render.
         picked_ids.difference_update(
@@ -2664,9 +2686,8 @@ def render_structured_uploads(profile, period, prefix, field, destination, *, bl
                 st.session_state.pop(local_key + "_error", None)
             except (ValueError, OSError, RuntimeError) as exc:
                 st.session_state[local_key + "_error"] = str(exc)
-    from app.monthly_report_streamed_upload import email_reading_notices, upload_notice
-    for message in st.session_state.get(local_key + "_messages", ()):
-        st.warning(upload_notice(message))
+    from app.monthly_report_streamed_upload import email_reading_notices
+    _show_upload_messages(st.session_state.get(local_key + "_messages", ()))
     notice_contents = contents if managed else (content for content in contents if content.source.id in picked_ids)
     for notice in email_reading_notices(notice_contents):
         st.warning(notice)

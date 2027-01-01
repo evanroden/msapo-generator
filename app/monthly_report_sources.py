@@ -1732,8 +1732,21 @@ def _retry_email_attachments(raw, source):
     return attachments
 
 
+def _read_again(profile, known, raw, digests) -> SourceContent | None:
+    """A report's own scan with the pages that ran out of time at first, or None when it stays as it is."""
+    from app.monthly_report_read_again import with_read_pages
+    if not pdf_reader.ran_out_of_time(known.source.notices):
+        return None
+    try:
+        fresh, _ = ingest(profile, known.source.filename, raw, added=True, _digests=digests)
+    except (ValueError, OSError, LookupError, RuntimeError, fitz.mupdf.FzErrorBase):
+        return None
+    return with_read_pages(known, fresh, profile)
+
+
 def ingest_batch(profile: ReportProfile, files: tuple[tuple[str, bytes], ...], existing: tuple[SourceContent, ...] = (),
-                 *, on_checkpoint=None) -> tuple[tuple[SourceContent, ...], tuple[str, ...]]:
+                 *, on_checkpoint=None, readable=frozenset()) -> tuple[tuple[SourceContent, ...], tuple[str, ...]]:
+    """Read files and add them to the existing ones. A scan among the `readable` ids may get the text it still misses."""
     # One action-private digest tier, retaining immutable bytes under a fixed
     # 64-MiB budget; not a shared Streamlit/global mutable extraction object.
     digests = ContentDigests()
@@ -1797,9 +1810,20 @@ def ingest_batch(profile: ReportProfile, files: tuple[tuple[str, bytes], ...], e
                 sizes += size - counted_sizes.get(digest, 0)
                 counted_sizes[digest] = size
             else:
+                again = _read_again(profile, sources[digest], raw, digests) if existing_source.id in readable else None
+                grown = [len(new) - len(old) for old, new in zip(
+                    existing_source.page_texts, again.source.page_texts) if new != old] if again is not None else []
+                if grown and text_size + sum(grown) <= MAX_REPORT_TEXT:
+                    sources[digest] = again
+                    text_size += sum(grown)
+                    messages.append(f"Read again: {label}. " + (
+                        "1 page that could not be read before now has its text." if len(grown) == 1 else
+                        f"{len(grown)} pages that could not be read before now have their text."))
+                    if on_checkpoint is not None:
+                        on_checkpoint(tuple(sources.values()))
                 # Rechecking a parent's already known children is routine and
                 # must not create a duplicate warning for every attachment.
-                if not rechecking:
+                elif not rechecking:
                     messages.append(f"Duplicate skipped: {label}")
             if (existing_source.suffix in ('.eml', '.msg')
                     and (depth == 0 or (rechecking and depth == 1))):

@@ -61,10 +61,20 @@ def is_page_note(note: str) -> bool:
     return note in _FIXED_NOTES or _OCR_NOTE_PATTERN.fullmatch(note) is not None
 
 
+def _pages_noted(notices, *reasons) -> frozenset[int]:
+    notes = {_unread_note(reason) for reason in reasons}
+    return frozenset(int(page.removeprefix("Page ")) for page, _, note in (text.partition(": ") for text in notices)
+                     if note in notes)
+
+
+def unread_pages(notices) -> frozenset[int]:
+    """The pages of this file that could not be read, for whatever reason."""
+    return _pages_noted(notices, *_UNREAD_REASONS)
+
+
 def ran_out_of_time(notices) -> bool:
     """Whether a page of this file stayed unread because reading it took too long or failed."""
-    late = {_unread_note("time"), _unread_note("failed")}
-    return any(note.partition(": ")[2] in late for note in notices)
+    return bool(_pages_noted(notices, "time", "failed"))
 
 
 @dataclass(frozen=True)

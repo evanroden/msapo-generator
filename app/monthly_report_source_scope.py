@@ -209,8 +209,21 @@ def preserve_descriptive_scope(previous, updated, profile):
     record = reviewed_scope(previous, profile)
     if not record or record["version"] == SCOPE_VERSION:
         return updated
+    return _renewed(record, previous, updated, profile)
+
+
+def _renewed(record, previous, updated, profile):
     return replace(updated, scope_review=_encode(_with_fact_sites(
         {**record, "version": SCOPE_VERSION, "revision": _site_revision(updated)}, previous, profile)))
+
+
+def keep_sites(previous, updated, profile):
+    """Carry the sites a person chose for a file to the same original once more of its pages are read.
+
+    Each page that names a site of its own is still checked by that name.
+    """
+    record = reviewed_scope(previous, profile)
+    return _renewed(record, previous, updated, profile) if record else updated
 
 
 def is_artwork_key(key):
@@ -439,6 +452,12 @@ def contribution_receipt(reference, profile, period, key, *, text="", columns=()
             (not prior_cites_source or source is not None and _covered_use(
                 ("text", key, prior_block.text, prior_block.references), source, profile, period)))
     return USE_PREFIX + _encode(record)
+
+
+def accepted_sources(references):
+    """Files among these references with a recorded acceptance, which holds for one reading of the file."""
+    records = (_decode(reference[len(USE_PREFIX):]) for reference in references if reference.startswith(USE_PREFIX))
+    return {_source_id(record.get("reference")) for record in records} - {None}
 
 
 INCIDENT_EXCERPT_STALE = ("A reviewed incident passage or its source changed. "
