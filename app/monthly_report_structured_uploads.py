@@ -1754,8 +1754,13 @@ def reader_update(contents, destination, value, existing=None, *, table_columns=
                 continue
         refs.append(sources.source_reference(source, number))
         if destination == "activity_summary":
-            if text.strip() and useful_activity(text) and not private_or_boilerplate(text):
-                proposed = _activity_text(text)
+            # A private/boilerplate clause masks that clause only; dropping
+            # the whole passage would lose the safe work and negative tail
+            # beside a contact line (#1812 CI).
+            projected = (technical_source_text(text)
+                         if private_or_boilerplate(text) else text)
+            if projected.strip() and useful_activity(projected):
+                proposed = _activity_text(projected)
                 # The native extractive pass may have already inserted this
                 # verbatim source passage with its reviewed event-date/vendor
                 # prefix. A later cached/network reader must not append a
@@ -1793,12 +1798,27 @@ MAX_READER_CHUNK_PAGES = 8
 MAX_READER_CHUNK_CHARS = 24_000
 
 
+def _reader_page_readable(content, number, destination, profile):
+    """Policy-permitted content exists for this page: sanitized native text
+    or the approved-image route reader_request would actually use."""
+    text = content.source.page_texts[number - 1]
+    if technical_source_text(text):
+        return True
+    return (number in sources.image_numbers(content)
+            and (destination == "activity_summary"
+                 or number in content.source.needs_vision)
+            and page_allowed(content.source, number, profile=profile)
+            and not contains_private_contact(text))
+
+
 def reader_page_plan(contents, destination, page_refs=None, *, profile=None, table_columns=None,
                      period=None, corrections=None, accepted_pages=()):
     """Deterministic page inventory: every eligible page is sent or explicitly skipped.
 
     A single too-large page cannot suppress its readable siblings. A retry
-    supplies only the source/page identities that failed earlier.
+    supplies only the source/page identities that failed earlier. A page
+    whose projection sanitizes to nothing (a disclaimer-only final page)
+    is an explicit skip, never a chunk that aborts its siblings (#1812).
     """
     contents = reader_sources(contents, destination)
     eligible = tuple(choose_reader_pages(
@@ -1826,7 +1846,8 @@ def reader_page_plan(contents, destination, page_refs=None, *, profile=None, tab
             ref = (content.source.id, number)
             if ref not in selected:
                 continue
-            if len(text) > 60_000:
+            if len(text) > 60_000 or not _reader_page_readable(
+                    content, number, destination, profile):
                 skipped.append(ref)
                 continue
             if current and (len(current) >= MAX_READER_CHUNK_PAGES
@@ -1846,10 +1867,22 @@ def reader_batches(profile, contents, destination, *, table_columns=None, page_r
     chunks, _, _ = reader_page_plan(
         contents, destination, page_refs, profile=profile, table_columns=table_columns,
         period=period, corrections=corrections, accepted_pages=accepted_pages)
-    return tuple(reader_request(
-        profile, contents, destination, chunk, table_columns,
-        period=period, corrections=corrections, accepted_pages=accepted_pages)
-        for chunk in chunks)
+    payloads = []
+    for chunk in chunks:
+        try:
+            payloads.append(reader_request(
+                profile, contents, destination, chunk, table_columns,
+                period=period, corrections=corrections,
+                accepted_pages=accepted_pages))
+        except ValueError as exc:
+            # A chunk that sanitized to nothing at preparation time (or
+            # whose only image became unavailable) must not abort its
+            # readable siblings; its pages stay unprocessed in coverage
+            # for retry/manual review (#1812).
+            if not str(exc).startswith(
+                    "No policy-permitted readable source content"):
+                raise
+    return tuple(payloads)
 
 
 _SOURCE_MARKER = re.compile(r"\ASOURCE ([a-f0-9]{64}) PAGE ([1-9]\d*)\n")

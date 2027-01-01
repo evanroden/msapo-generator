@@ -10,7 +10,7 @@ from app import monthly_report_structured_uploads as structured
 from app.monthly_report_content_policy import (
     contains_private_detail, technical_source_text)
 from app.monthly_report_fact_provenance import (
-    verify_draft_outcomes, verify_result_claims)
+    verify_completed_claims, verify_draft_outcomes, verify_result_claims)
 from app.monthly_report_model import ReportPeriod, ReportSource, synthetic_profiles
 from app.monthly_report_prompts import DRAFT_PROMPT, EXTRACT_PROMPT
 from app.monthly_report_sources import SourceContent
@@ -494,3 +494,115 @@ def test_equipment_drive_is_not_a_street_address():
                  "Mailing: 123 Variable Speed Drive",
                  "123 Variable Speed Drive, Buffalo, NY 14201"):
         assert contains_private_detail(text), text
+
+
+# Codex P2s (PR #1812 round 3): shared auxiliaries, non-compliant polarity,
+# sanitized-empty pages aborting sibling chunks.
+def test_shared_future_auxiliary_across_coordinated_verbs():
+    future = ["The cooling tower will be cleaned and serviced."]
+    # The shared "will be" governs both verbs: neither is completed work.
+    for claim in ("The cooling tower was cleaned.",
+                  "The cooling tower was serviced."):
+        with pytest.raises(ValueError):
+            verify_completed_claims(claim, future)
+    # Preserving the future follow-up needs no completed evidence.
+    verify_completed_claims(
+        "The cooling tower will be cleaned and serviced.",
+        ["Chlorine measured 1.2 ppm and was within range."])
+    with pytest.raises(ValueError):
+        verify_completed_claims(
+            "The cooling tower was serviced.",
+            ["The cooling tower will be cleaned, inspected and serviced."])
+    planned = ["The cooling tower is scheduled to be cleaned and serviced."]
+    with pytest.raises(ValueError):
+        verify_completed_claims("The cooling tower was serviced.", planned)
+    # A later segment with its own tense is judged by that tense alone.
+    verify_completed_claims(
+        "The cooling tower was serviced.",
+        ["The cooling tower will be cleaned and was serviced."])
+    with pytest.raises(ValueError):
+        verify_completed_claims(
+            "The cooling tower was serviced.",
+            ["The cooling tower was cleaned and will be serviced."])
+    # A shared past auxiliary still asserts both verbs.
+    verify_completed_claims(
+        "The cooling tower was cleaned and serviced.",
+        ["The cooling tower was cleaned and serviced."])
+
+
+def test_non_compliant_result_is_single_negative_polarity():
+    for spelling in ("non-compliant", "noncompliant"):
+        evidence = [f"Chlorine measured 1.2 ppm; result was {spelling}."]
+        # Faithful summary: one negative result, not both polarities.
+        verify_result_claims(
+            f"All chlorine readings were {spelling} at 1.2 ppm.", evidence)
+        with pytest.raises(ValueError):
+            verify_result_claims(
+                "All chlorine readings were compliant at 1.2 ppm.", evidence)
+        with pytest.raises(ValueError):
+            verify_result_claims(
+                f"All chlorine readings were {spelling} at 1.2 ppm.",
+                ["Chlorine measured 1.2 ppm; result was compliant."])
+
+
+def test_disclaimer_only_final_page_skipped_siblings_read():
+    pages = [f"Page {n}: The cooling tower was inspected and found clean."
+             for n in range(1, 9)]
+    pages.append(
+        "Disclaimer: this report is provided for information only and "
+        "does not guarantee results. Terms and conditions apply.")
+    content = SourceContent(source(pages, classification="Vendor service"))
+    chunks, skipped, eligible = structured.reader_page_plan(
+        (content,), "activity_summary", profile=PROFILE, period=PERIOD)
+    assert len(eligible) == 9
+    assert skipped == ((content.source.id, 9),)  # explicit skip receipt
+    assert [n for chunk in chunks for _, n in chunk] == list(range(1, 9))
+    payloads = structured.reader_batches(
+        PROFILE, (content,), "activity_summary", period=PERIOD)
+    assert len(payloads) == 1
+    outbound = "\n".join(part.get("text", "") for part in payloads[0])
+    assert "PAGE 8" in outbound and "PAGE 9" not in outbound
+    assert "Disclaimer" not in outbound
+    # A sole sanitized-empty page is skipped, not a preparation failure.
+    sole = SourceContent(source([pages[-1]], classification="Vendor service"))
+    assert structured.reader_batches(
+        PROFILE, (sole,), "activity_summary", period=PERIOD) == ()
+    assert structured.reader_page_plan(
+        (sole,), "activity_summary", profile=PROFILE,
+        period=PERIOD)[1] == ((sole.source.id, 1),)
+
+
+def test_reader_batch_preparation_failure_isolates_empty_chunk(monkeypatch):
+    pages = [f"Page {n}: The cooling tower was inspected and found clean."
+             for n in range(1, 10)]
+    content = SourceContent(source(pages, classification="Vendor service"))
+    real_request = structured.reader_request
+
+    def flaky(profile, contents, destination, refs, *args, **kwargs):
+        if any(page == 9 for _, page in refs):
+            raise ValueError(
+                "No policy-permitted readable source content. Review the "
+                "original locally; no private page was sent.")
+        return real_request(profile, contents, destination, refs,
+                            *args, **kwargs)
+
+    monkeypatch.setattr(structured, "reader_request", flaky)
+    payloads = structured.reader_batches(
+        PROFILE, (content,), "activity_summary", period=PERIOD)
+    assert len(payloads) == 1
+    assert "PAGE 8" in "\n".join(p.get("text", "") for p in payloads[0])
+
+
+def test_reader_passage_private_clause_masked_work_kept():
+    # A contact/disclaimer clause in a reader passage masks that clause;
+    # it must not discard the safe work and negative tail beside it.
+    page = ("Technician inspected the tower basin; "
+            "call Synthetic Technician at 202-555-0176 with questions; "
+            "the fan did not start.")
+    content = SourceContent(source([page], classification="Vendor service"))
+    item = {"source": content.source.id, "page": 1, "row": [], "text": page}
+    block, *_ = structured.reader_update(
+        (content,), "activity_summary", {"items": [item]})
+    assert "Technician inspected the tower basin" in block.text
+    assert "the fan did not start." in block.text
+    assert "202-555-0176" not in block.text

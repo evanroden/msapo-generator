@@ -138,6 +138,77 @@ def _assertion_prefix(text: str, match) -> str:
     return prefix[segment.end():] if segment else prefix
 
 
+# Words that can sit between a shared auxiliary and the coordinated verb
+# it governs ("will be cleaned, inspected and serviced").
+_AUXILIARY_CHAIN = frozenset({
+    "also", "anticipated", "are", "awaiting", "be", "been", "being",
+    "finally", "fully", "had", "has", "have", "is", "just", "never",
+    "not", "now", "pending", "planned", "properly", "proposed",
+    "recommended", "scheduled", "shall", "still", "subsequently", "then",
+    "thoroughly", "to", "unable", "was", "were", "will", "would",
+    "already", "again", "can't", "cannot", "hasn't", "haven't", "isn't",
+    "aren't", "wasn't", "weren't", "won't",
+})
+_BARE_SEGMENT = re.compile(
+    r"^\s*(?:(?:also|then|subsequently|finally|fully|properly|thoroughly|"
+    r"again|now)\s+)*$", re.I)
+_PARTICIPLE = re.compile(r"^[a-z]+(?:ed|en)$", re.I)
+
+
+def _shared_coordinated_auxiliary(text: str, match):
+    """Auxiliary governing a bare coordinated verb, if it has none of its own.
+
+    "The tower will be cleaned and serviced" shares "will be" across both
+    verbs; discarding it at "and" would read "serviced" as completed work.
+    A segment establishing its own subject/tense ("and the pump was
+    repaired", "and will be serviced") returns None and is judged alone.
+    Returns (future_or_planned, negated, past).
+    """
+    # Sentence bounds, not comma clauses: a coordinated list ("will be
+    # cleaned, inspected and serviced") shares its auxiliary across commas.
+    start = 0
+    for boundary in re.finditer(r"[;\n]|\.(?=\s|$)", text[:match.start()]):
+        start = boundary.end()
+    prefix = text[start:match.start()]
+    boundaries = list(_COORDINATION.finditer(prefix))
+    if not boundaries or not _BARE_SEGMENT.match(prefix[boundaries[-1].end():]):
+        return None
+    before = prefix[:boundaries[-1].start()].rstrip(" ,")
+    # A multi-word assertion can be the previous coordinated verb.
+    phrase = re.search(r"\b(?:returned to service|back in (?:service|operation))\s*$",
+                       before, re.I)
+    if phrase:
+        before = before[:phrase.start()]
+    words = re.findall(r"[A-Za-z']+|,|&", before)
+    if not words or not (phrase or _PARTICIPLE.match(words[-1])):
+        return None
+    chain = []
+    for word in reversed(words if phrase else words[:-1]):
+        lowered = word.casefold()
+        if lowered in _AUXILIARY_CHAIN:
+            chain.append(lowered)
+        elif word in {",", "&"} or lowered in {"and", "but", "yet"} \
+                or _PARTICIPLE.match(word):
+            continue  # earlier coordinated participles share the auxiliary
+        else:
+            break
+    if not chain:
+        return None
+    ordered = list(reversed(chain))
+    future = bool({"will", "shall", "would", "scheduled", "planned",
+                   "pending", "proposed", "recommended", "awaiting",
+                   "anticipated"} & set(chain)) or any(
+        pair == ("to", "be") for pair in zip(ordered, ordered[1:]))
+    # "was not cleaned but serviced" contrasts the negation away; a plain
+    # "and" shares it.
+    negated = bool({"not", "never", "unable", "can't", "cannot", "hasn't",
+                    "haven't", "isn't", "aren't", "wasn't", "weren't",
+                    "won't"} & set(chain)) \
+        and boundaries[-1].group().casefold() in {"and", "&"}
+    past = bool({"was", "were", "has", "have", "had"} & set(chain))
+    return future, negated, past
+
+
 def _asserted_completed(text: str, assertion) -> bool:
     # Only positive completed assertions need completed-work proof. A linked
     # negative outcome ("no repair was completed") must not be converted to
@@ -150,16 +221,20 @@ def _asserted_completed(text: str, assertion) -> bool:
     # was repaired and no faults remained") does not negate the repair.
     for match in assertion.finditer(text):
         prefix = _assertion_prefix(text, match)
-        if _NEGATION.search(prefix):
+        shared = _shared_coordinated_auxiliary(text, match)
+        if _NEGATION.search(prefix) or (shared and shared[1]):
             continue
         past = re.search(r"\b(?:was|were|been)(?:\s+\w+ly)?\s*$",
                          text[:match.start()], re.I)
         _, clause_end = _clause_bounds(text, match)
         trailing = _COORDINATION.split(text[match.end():clause_end],
                                         maxsplit=1)[0]
-        if past or not (_PLANNED.search(prefix) or _FUTURE.search(prefix)
-                        or re.search(r"\b(?:next visit|upcoming)\b",
-                                     trailing, re.I)):
+        if shared and shared[0]:
+            continue  # shared future/planned auxiliary: not completed yet
+        if past or (shared and shared[2]) or not (
+                _PLANNED.search(prefix) or _FUTURE.search(prefix)
+                or re.search(r"\b(?:next visit|upcoming)\b",
+                             trailing, re.I)):
             return True
     return False
 
@@ -213,9 +288,14 @@ _RESULT_CLAIMS = (
     (re.compile(r"\bin range\b", re.I), True),
     (re.compile(r"\bmeets? (?:the )?(?:requirements?|specification|spec|"
                 r"limits?)\b", re.I), True),
-    (re.compile(r"\bunsatisfactory\b|\bunacceptable\b|\babnormal\b|"
-                r"\bnon-?compliant\b|\bdangerously\b", re.I), False),
-    (re.compile(r"\bsatisfactory\b|\bacceptable\b|\bcompliant\b", re.I), True),
+    (re.compile(r"\bun-?satisfactory\b|\bun-?acceptable\b|\babnormal\b|"
+                r"\bnon-?compliant\b|\bnon-(?:satisfactory|acceptable)\b|"
+                r"\bdangerously\b", re.I), False),
+    # The lookbehinds keep a hyphenated negative ("non-compliant") from
+    # also matching the positive word after its hyphen: one result, one
+    # polarity.
+    (re.compile(r"(?<!non-)(?<!un-)\b(?:satisfactory|acceptable|compliant)\b",
+                re.I), True),
     (re.compile(r"\bfailed\b", re.I), False),
     (re.compile(r"\bpassed\b", re.I), True),
 )
