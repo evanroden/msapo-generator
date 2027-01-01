@@ -593,6 +593,12 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
                 contents, messages, receipts = ingest_uploaded_selection(
                     profile, upload, contents, on_progress=on_progress,
                     on_checkpoint=checkpoint, readable=readable)
+                # Every read page of a new file goes in with no step for a
+                # person (#1780); another site's or month's pages stay out.
+                from app.monthly_report_content_policy import admit_read_pages
+                contents = tuple(content if content.source.sha256 in before
+                                 else replace(content, source=admit_read_pages(content.source))
+                                 for content in contents)
                 st.session_state[key] = contents
                 st.session_state[key + "_messages"] = messages
                 st.session_state[key + "_upload_receipts"] = receipts
@@ -1783,70 +1789,72 @@ def render_section_uploads(profile: ReportProfile, period: ReportPeriod, prefix:
         if destination == "water_reports":
             _omitted_water_recovery(contents, blocks, local_key, prefix, profile=profile)
         return tuple(c.source for c in contents), {}, {}
+    # Every read page of a new file goes into this section on upload (#1780).
+    # Never replay this for an existing source, even after a report-only removal.
+    # The page manager below still lets a person remove or move a page.
+    from app.monthly_report_section_uploads import automatic_section_upload, source_route
+    from app.monthly_report_setup import merge_blocks
+    exceptions_key = local_key + "_automatic_exceptions"
+    from app.monthly_report_section_uploads import AUTOMATIC_DESTINATIONS
+    if fresh_ids and destination in AUTOMATIC_DESTINATIONS:
+        all_exceptions, combined, shadow = [], {}, dict(blocks)
+        refreshed = {c.source.id: c for c in contents}
+        from app.monthly_report_model import known_sections
+        owner = next((s.key for s in known_sections() for b in s.blocks if b.key == destination), None)
+        section_is_open = sections is None or any(
+            s.key == owner and s.included for s in sections)
+        for item in scoped:
+            source = item.source
+            if source.id not in fresh_ids or not sources.image_numbers(item):
+                continue
+            if not section_is_open:
+                all_exceptions.append(f"{source.filename}: this section is excluded from this report.")
+                continue
+            from app.monthly_report_section_uploads import included_pages
+            if (any(identity == source.id for identity, _ in included_pages(blocks))
+                    or any(source_route(ref) == (destination, source.id, source.sha256)
+                           for block in blocks.values() for ref in block.references)):
+                # The saved routing receipt can outlive a deliberately
+                # omitted last page; absence of an image is not consent.
+                continue
+            plan = automatic_section_upload(profile, period, item, shadow, destination)
+            all_exceptions.extend(f"{source.filename}: {reason}" for reason in plan.exceptions)
+            if not plan.pages:
+                continue
+            pairs = frozenset((source.id, page) for page in plan.pages)
+            try:
+                prepared = prepare_section_pages(
+                    profile, (plan.content,), destination, shadow, assets, only_pages=pairs, period=period)
+            except (ValueError, OSError) as exc:
+                all_exceptions.append(f"{source.filename}: Could not include its pages: {exc}")
+                continue
+            refreshed[source.id] = plan.content
+            for slot, block in prepared.items():
+                combined[slot] = merge_blocks(combined.get(slot), block)
+                shadow[slot] = merge_blocks(shadow.get(slot), block)
+        contents = tuple(refreshed[c.source.id] for c in contents)
+        st.session_state[key] = contents
+        st.session_state[exceptions_key] = tuple(all_exceptions)
+        if combined:
+            included_count = sum(len(block.asset_hashes) for block in combined.values())
+            notice = (f"Included {included_count} page{'s' if included_count != 1 else ''} automatically. "
+                      "Open Report pages to change a caption or remove a page.")
+            st.caption(notice)
+            for warning in all_exceptions:
+                st.warning(warning)
+            # The caller commits these pages; then one rerun shows them in
+            # the page manager (file name and Report pages) with this notice.
+            st.session_state[local_key + "_automatic_included"] = notice
+            st.session_state[prefix + "_period_editor_refresh"] = True
+            return tuple(c.source for c in contents), combined, {}
+    included_notice = st.session_state.pop(local_key + "_automatic_included", None)
+    if included_notice:
+        st.caption(included_notice)
+    for notice in st.session_state.get(exceptions_key, ()):
+        st.warning(notice)
     if destination == "water_reports":
-        # A new, native-text Water PDF is the section's one-action path. Never
-        # replay this for an existing source, even after a report-only removal.
-        # The normal page manager remains available for visual exceptions.
-        from app.monthly_report_section_uploads import automatic_water_upload, source_route
-        from app.monthly_report_setup import merge_blocks
-        exceptions_key = local_key + "_automatic_exceptions"
-        if fresh_ids:
-            all_exceptions, combined, shadow = [], {}, dict(blocks)
-            refreshed = {c.source.id: c for c in contents}
-            water_is_open = sections is None or any(
-                s.key == "water" and s.included for s in sections)
-            for item in scoped:
-                source = item.source
-                if source.id not in fresh_ids or source.suffix != ".pdf":
-                    continue
-                if not water_is_open:
-                    all_exceptions.append(f"{source.filename}: Water treatment is excluded from this report.")
-                    continue
-                from app.monthly_report_section_uploads import included_pages
-                if (any(identity == source.id for identity, _ in included_pages(blocks))
-                        or any(source_route(ref) == ("water_reports", source.id, source.sha256)
-                               for block in blocks.values() for ref in block.references)):
-                    # The saved routing receipt can outlive a deliberately
-                    # omitted last page; absence of an image is not consent.
-                    continue
-                plan = automatic_water_upload(profile, period, item, shadow)
-                all_exceptions.extend(f"{source.filename}: {reason}" for reason in plan.exceptions)
-                if not plan.pages:
-                    continue
-                pairs = frozenset((source.id, page) for page in plan.pages)
-                try:
-                    prepared = prepare_section_pages(
-                        profile, (plan.content,), destination, shadow, assets, only_pages=pairs, period=period)
-                except (ValueError, OSError) as exc:
-                    all_exceptions.append(
-                        f"{source.filename}: Could not include screened pages: {exc}")
-                    continue
-                refreshed[source.id] = plan.content
-                for slot, block in prepared.items():
-                    combined[slot] = merge_blocks(combined.get(slot), block)
-                    shadow[slot] = merge_blocks(shadow.get(slot), block)
-            contents = tuple(refreshed[c.source.id] for c in contents)
-            st.session_state[key] = contents
-            st.session_state[exceptions_key] = tuple(all_exceptions)
-            if combined:
-                included_count = len(combined["water_reports"].asset_hashes)
-                notice = (f"Included {included_count} native-text Water pages automatically. "
-                          "Open Report pages to review captions or remove an attachment.")
-                st.caption(notice)
-                for warning in all_exceptions:
-                    st.warning(warning)
-                # The caller commits these pages; then one rerun shows them in
-                # the page manager (file name and Report pages) with this notice.
-                st.session_state[local_key + "_automatic_included"] = notice
-                st.session_state[prefix + "_period_editor_refresh"] = True
-                return tuple(c.source for c in contents), combined, {}
-        included_notice = st.session_state.pop(local_key + "_automatic_included", None)
-        if included_notice:
-            st.caption(included_notice)
-        for notice in st.session_state.get(exceptions_key, ()):
-            st.warning(notice)
-        st.caption("Clear native-text Water pages attach on upload. "
-                   "Priced, scanned and visually uncertain pages stay out for review.")
+        st.caption("Water pages go in on upload. Another site's or month's pages stay out, "
+                   "and a vendor's prices are covered.")
         included = (len(blocks["water_reports"].asset_hashes)
                     if "water_reports" in blocks and blocks["water_reports"].source != "Omit" else 0)
         st.markdown(f"**Report pages ({included})**")

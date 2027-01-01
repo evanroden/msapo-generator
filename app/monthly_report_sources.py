@@ -2139,6 +2139,24 @@ def covered_page_asset(profile: ReportProfile, source: ReportSource, number: int
     return reference if isinstance(reference, str) else None
 
 
+def prices_can_be_covered(profile: ReportProfile, content: SourceContent, number: int, destination: str) -> bool:
+    """Whether this page can print in `destination`: no price, kept prices, or all covered."""
+    from app.monthly_report_price_cover import cover_boxes, needs_cover
+    source = content.source
+    if not needs_cover(source, number, destination):
+        return True
+    if source.suffix != ".pdf":
+        return False
+    text = source.page_texts[number - 1]
+    lines = tuple((text[start:end], box) for page_number, start, end, _, box
+                  in content.ocr_spans if page_number == number)
+    try:
+        with fitz.open(stream=_page_verified_bytes(profile, source), filetype="pdf") as pdf:
+            return cover_boxes(pdf[number - 1], text, lines) is not None
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
 PRICES_NOT_COVERED = ("Page {number} of {filename} shows prices that could not all be found on the page "
                       "to cover, so it was left out.")
 

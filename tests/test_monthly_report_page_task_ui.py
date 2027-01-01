@@ -44,7 +44,7 @@ def test_water_correction_opens_matching_page_beside_the_existing_form(monkeypat
     app.run()
     # A70: both clear native-text pages attach on upload; the page task
     # reopens them for captions and corrections.
-    assert any("Included 2 native-text Water pages automatically" in x.value for x in app.caption)
+    assert any("Included 2 pages automatically" in x.value for x in app.caption)
     app.run()
     _button(app, "Report pages").click().run()
     next(w for w in app.selectbox if w.label == "Page to review").set_value(2).run()
@@ -123,7 +123,7 @@ def test_compact_water_keeps_replacement_inside_its_report_pages_task(monkeypatc
     app.run()
     # A70: both clear native-text pages attach on upload instead of two
     # Include page decisions; the report pages task stays closed.
-    assert any("Included 2 native-text Water pages automatically" in x.value for x in app.caption)
+    assert any("Included 2 pages automatically" in x.value for x in app.caption)
     app.run()
     assert not app.exception
     action_style = ".st-key-" + prefix + "_edit_water_reports_page_replacement_actions{display:"

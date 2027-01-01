@@ -237,7 +237,7 @@ def financial_output_gate(*, text="", table_pricing=False, table=((), ()), sourc
     # A vendor's prices print covered; ENFRA's own pages keep theirs (#1780).
     # Covering works on a PDF page whose text was read.
     prices_print = (keeps_prices(destination)
-                    or covers_prices(destination) and source.suffix == ".pdf" and not unreadable)
+                    or covers_prices(destination) and source.suffix == ".pdf" and bool(page_text.strip()))
     if (not ar_upload
             and (not prices_print and _contains_output_amount(page_text, destination)
                  or _contains_output_amount(dict(source.captions).get(page, ""), destination))):

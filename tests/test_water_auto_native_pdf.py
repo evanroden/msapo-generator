@@ -21,12 +21,15 @@ from test_monthly_report_section_uploads import APP
 
 
 def water_pdf():
-    """Four pages: safe portrait, priced, safe landscape, scanned image."""
+    """Four pages: safe portrait, contract terms, safe landscape, scanned image.
+
+    A priced page would now go in with its price covered (#1780); terms stay out.
+    """
     with fitz.open() as pdf:
         p = pdf.new_page(width=612, height=792)
         p.insert_text((42, 55), "Water Treatment Results\nFacility: Demonstration North Facility\nDate: 2026-09-14\nConductivity stable; performed water sample checks.")
         p = pdf.new_page(width=612, height=792)
-        p.insert_text((42, 55), "Water Treatment Invoice\nFacility: Demonstration North Facility\nDate: 2026-09-14\nInvoice amount $500.00.")
+        p.insert_text((42, 55), "Water Treatment Terms\nFacility: Demonstration North Facility\nDate: 2026-09-14\nTerms and conditions. Limitation of liability. Governing law applies.")
         p = pdf.new_page(width=612, height=792)
         p.insert_text((42, 55), "Water Treatment Log\nFacility: Demonstration North Facility\nDate: 2026-09-14\nSamples checked; chemical balance stable.")
         p.set_rotation(90)
@@ -51,7 +54,7 @@ def test_native_water_plan_admits_only_text_only_unpriced_pages_in_source_order(
     assert not content.source.client_page_reviews
     plan = automatic_water_upload(profile, ReportPeriod(2026, 9), content, {})
     assert plan.pages == (1, 3)
-    assert "Page 2" in " ".join(plan.exceptions) and "pricing" in " ".join(plan.exceptions).lower()
+    assert "Page 2" in " ".join(plan.exceptions) and "legal" in " ".join(plan.exceptions).lower()
     assert "Page 4" in " ".join(plan.exceptions)
     assert sources.source_bytes(profile, plan.content.source) == raw
     assert sha256(sources.source_bytes(profile, plan.content.source)).hexdigest() == sha256(raw).hexdigest()
@@ -209,7 +212,7 @@ def _stream(raw, name="water-september.pdf"):
 
 def test_water_section_upload_never_calls_paid_reader(monkeypatch, tmp_path):
     # Happy path and blocked-page path in one Section 7 upload: safe pages
-    # are included, the priced page is blocked, the scanned page is left
+    # are included, the terms page is left out, the unread scanned page is left
     # for review — all with zero paid-reader reservations.
     calls = _deny_paid(monkeypatch)
     profile = synthetic_profiles()[0]

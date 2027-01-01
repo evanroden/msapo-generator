@@ -146,6 +146,13 @@ requires_libreoffice = pytest.mark.skipif(
 
 
 @pytest.fixture(autouse=True)
+def _no_ai_page_reads(monkeypatch):
+    """No test sends a page to the AI reader; its own tests call it directly."""
+    from app import monthly_report_page_ai_read as ai_read
+    monkeypatch.setattr(ai_read, "fill_unread_pages", lambda profile, content: (content, ()))
+
+
+@pytest.fixture(autouse=True)
 def _fresh_visible_queue(monkeypatch):
     """Give every test its own A24 admission queue.
 
