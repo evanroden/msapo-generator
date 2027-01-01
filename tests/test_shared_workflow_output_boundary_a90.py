@@ -29,6 +29,7 @@ from app.po_context import build_po_context
 # Fixture dependencies are resolved in this test module, not the module
 # where populated_workflows was originally defined.
 from test_expense_workspace_isolation import isolated_expenses  # noqa: F401
+from synthetic_quote import load_synthetic_quote
 from test_workflow_return_preservation import (
     change_workflow,
     populated_workflows,
@@ -73,7 +74,7 @@ def test_monthly_po_expense_monthly_preserves_identity_and_corrected_workbook(
 
     monkeypatch.setattr(web_ui, "build_msapo_pdf", synthetic_form)
     change_workflow(app, "Purchase order")
-    _control(app, "button", "Load synthetic quote").click().run()
+    load_synthetic_quote(app)
     original_quote = app.session_state["uploaded_file_bytes"]
     original_quote_hash = sha256(original_quote).hexdigest()
     po_identity = app.session_state["po_workspace_identity"]

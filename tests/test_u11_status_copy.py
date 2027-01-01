@@ -18,6 +18,7 @@ from app.expense_report import ExpensePackage
 from app.receipt_analyzer import ReceiptAnalysis
 from app.status_copy import safe_status_detail
 from tests.test_web_ui_app import _configure_smartsheet
+from synthetic_quote import load_synthetic_quote
 
 
 ROOT = Path(__file__).parents[1]
@@ -56,7 +57,7 @@ def test_po_status_scan_through_generation_with_mocked_model(monkeypatch, tmp_pa
     )
     app = AppTest.from_file(ROOT / "run_web.py", default_timeout=30).run()
     _assert_no_internal_status(app)
-    app.button[0].click().run()  # Built-in synthetic quote needs no model call.
+    load_synthetic_quote(app)  # Built-in synthetic quote needs no model call.
     _assert_no_internal_status(app)
     next(
         field for field in app.text_input

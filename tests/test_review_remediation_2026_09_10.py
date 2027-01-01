@@ -30,6 +30,7 @@ from app import (
 from app.content_cache import ContentDigests
 from app.receipt_analyzer import ReceiptAnalysis
 from app.receipt_analyzer import ReceiptLineItem
+from synthetic_quote import load_synthetic_quote, build_analysis
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -69,12 +70,12 @@ def test_complete_po_draft_survives_workflow_switch(configured, monkeypatch, sou
 
     def analyze(_):
         calls.append(True)
-        return web_ui._build_test_analysis()
+        return build_analysis()
 
     monkeypatch.setattr(web_ui, "analyze_quote", analyze)
     app = AppTest.from_file(ROOT / "run_web.py", default_timeout=20).run()
     if source == "sample":
-        app.button[0].click().run()
+        load_synthetic_quote(app)
     elif source == "paste":
         app.radio[0].set_value("Paste text").run()
         app.text_area[0].set_value("Synthetic vendor scope and price quote.").run()
@@ -124,7 +125,7 @@ def test_po_refresh_reuses_pdf_but_scope_edit_rebuilds(configured, monkeypatch):
 
     monkeypatch.setattr(web_ui, "build_msapo_pdf", render)
     app = AppTest.from_file(ROOT / "run_web.py", default_timeout=20).run()
-    app.button[0].click().run()
+    load_synthetic_quote(app)
     field(app, "Your name (Requester / Asset Manager) *").set_value(
         "Synthetic Reviewer"
     ).run()

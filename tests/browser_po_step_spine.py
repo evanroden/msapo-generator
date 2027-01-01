@@ -38,11 +38,10 @@ def check(url: str) -> None:
                     quote_link.click()
                     assert page.evaluate("location.hash") == "#po-step-quote"
                     assert page.locator("#po-step-quote").count() == 1
-                    # Once a synthetic quote exists, every section is mounted.
-                    page.get_by_text("About", exact=True).last.click()
-                    page.get_by_role("button", name="Load synthetic quote").click()
+                    # The site has no sample quote (no test mode), so only the
+                    # sections mounted before a quote is reviewed are walked.
                     spine = page.get_by_role("navigation", name="Purchase order steps")
-                    for name in ("quote", "scope", "details", "generate"):
+                    for name in ("quote",):
                         anchor = f"#po-step-{name}"
                         assert page.locator(anchor).count() == 1
                         spine.locator(f'a[href="{anchor}"]').click()

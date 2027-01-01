@@ -305,8 +305,7 @@ class RoutingSnapshot:
 # Every rule below that begins ``.st-key-`` depends on Streamlit emitting a
 # container class named after a widget key. That coupling fails SILENTLY: rename
 # the key in main() and the selector matches nothing -- no error, no warning,
-# just an unstyled control. Two are live here (workflow_mode and
-# load_synthetic_test); the highlight bar targets a third, po_needs_you, from
+# just an unstyled control. One is live here (workflow_mode); the highlight bar targets another, po_needs_you, from
 # app/ui_highlight.py.
 #
 # tests/test_web_ui_app.py slices this string with ``str.split`` on exact
@@ -447,20 +446,6 @@ __WORKFLOW_SHELL_CSS__
         line-height: 1.5;
         margin: 0;
         max-width: 40rem;
-    }
-
-    .st-key-load_synthetic_test button {
-        background: transparent !important;
-        border: 0 !important;
-        box-shadow: none !important;
-        color: var(--enfra-blue) !important;
-        font-size: 0.8rem !important;
-        min-height: 32px !important;
-        padding: 0.2rem 0.45rem !important;
-    }
-    .st-key-load_synthetic_test button:hover {
-        color: var(--enfra-ocean) !important;
-        text-decoration: underline;
     }
 
     .step-header {
@@ -1201,113 +1186,6 @@ def _render_tax_alert(status: object) -> None:
     )
 
 
-def _build_test_analysis() -> QuoteAnalysis:
-    """The synthetic quote behind the byline button -- a fixture, not a demo.
-
-    Its values are chosen so the whole quick path resolves without an API key:
-    the facility matches an RRH site in FACILITIES, "CH-1" resolves to a real
-    registry asset, and the amounts reconcile (subtotal + tax == total) so
-    po_context raises no discrepancy warning. Changing any of those breaks the
-    CI test that walks the full path including the LibreOffice render.
-
-    A DIAGNOSTIC TRAP worth knowing before reproducing an operator's report: this
-    sample fills vendor representative name and email, so those fields sit inside
-    the collapsed corrections panel. A real quote that leaves them undetermined
-    shows them in the visible questions container instead. A repro driven from
-    this sample is therefore NOT in the same UI state as most bug reports.
-    """
-    return QuoteAnalysis(
-        vendor_name="Northeast Mechanical Services",
-        project_description="Repair and recommission absorption chiller CH-1.",
-        facility_name="Clifton Springs Hospital & Clinic",
-        facility_address="2 Coulter Rd, Clifton Springs, NY 14432",
-        scope_of_work=(
-            "Isolate and drain absorption chiller CH-1. Inspect the solution "
-            "pump, purge unit, and tube bundle; replace worn gaskets and the "
-            "purge valve. Refill and perform a full commissioning cycle."
-        ),
-        inclusions=[
-            "Chiller teardown and reassembly",
-            "Gasket and purge valve replacement",
-            "Startup and commissioning",
-        ],
-        exclusions=["Crane or rigging", "Work outside the quoted equipment"],
-        ai_assumptions=[
-            AIAssumption(
-                text="Facility provides normal-hours equipment access",
-                section="inclusion",
-            )
-        ],
-        contact_name="Morgan Bell",
-        contact_email="mbell@example.com",
-        subtotal_amount="$23,250.00",
-        tax_amount="$1,860.00",
-        total_amount="$25,110.00",
-        short_description="Chiller Repair",
-        tax_status="included",
-        tax_note="Quoted total includes the stated sales tax.",
-        work_category="repairs",
-        asset_reference="CH-1",
-        purchase_route_guess="onsite_labor",
-        request_type_guess="PO",
-    )
-
-
-def _load_test_into_state() -> None:
-    """Seed session state so the sample behaves exactly like a real upload.
-
-    Every key here has a consumer that VALIDATES it, which is why this looks
-    over-specified:
-
-    * ``analysis_token`` must equal the first 12 hex of the SHA-256 of
-      ``quote_text``; po_context recomputes it and warns "the analysis
-      fingerprint does not match" otherwise.
-    * ``last_sig`` must be the FULL digest of the same text, or main() decides
-      the quote changed and fires a real analyzer call -- which needs an API key
-      and defeats the point of the sample.
-    * ``extract_hash`` must be the digest of ``uploaded_file_bytes`` and
-      ``extracted_text`` must equal ``quote_text``, or
-      ``po_context._active_quote_attachment`` rejects the upload and silently
-      substitutes a synthesised text file as the first attachment.
-
-    The pops are the other half: a stale PDF or a stale error from a previous
-    quote would otherwise survive into the sample's run and make it look either
-    already-generated or already-failed.
-    """
-    from uuid import uuid4
-    from app.reference_preview import discard_reference_scope
-    if old_scope := st.session_state.get("po_workspace_identity"):
-        discard_reference_scope(old_scope)
-    st.session_state["po_workspace_identity"] = uuid4().hex
-    analysis = _build_test_analysis()
-    quote_text = analysis.scope_of_work
-    token = hashlib.sha256(quote_text.encode("utf-8")).hexdigest()[:12]
-    # The locally generated sample has real reviewable text, not inert placeholder bytes.
-    quote_bytes = quote_text.encode("utf-8")
-    st.session_state["analysis"] = analysis
-    st.session_state["analysis_token"] = token
-    st.session_state["quote_text"] = quote_text
-    st.session_state["quote_source"] = "synthetic"
-    st.session_state["synthetic_quote_active"] = True
-    st.session_state["po_upload_available"] = False
-    st.session_state["quote_input_mode"] = UPLOAD_MODE
-    st.session_state["last_sig"] = hashlib.sha256(
-        quote_text.encode("utf-8")
-    ).hexdigest()
-    st.session_state["extracted_text"] = quote_text
-    st.session_state["uploaded_file_bytes"] = quote_bytes
-    st.session_state["uploaded_file_name"] = "Sample_Quote.txt"
-    st.session_state["extract_hash"] = hashlib.sha256(quote_bytes).hexdigest()
-    st.session_state.pop("scope_pdf_bytes", None)
-    st.session_state.pop("scope_pdf_signature", None)
-    st.session_state.pop("scope_pdf_generated_on", None)
-    st.session_state.pop("analysis_error_signature", None)
-    st.session_state.pop("analysis_error_code", None)
-    st.session_state.pop("analysis_error_message", None)
-    st.session_state.pop("extraction_error_hash", None)
-    st.session_state.pop("extraction_error_message", None)
-
-
 def _deactivate_synthetic_quote() -> None:
     """Retire the sample the moment the operator touches a real quote source.
 
@@ -1696,13 +1574,6 @@ def _render_asset_control(
 
 
 
-def _load_synthetic_quote_from_about() -> None:
-    """Apply the deliberate sample action before any quote widget mounts."""
-    _load_test_into_state()
-    # A new uploader identity prevents an earlier upload replacing the sample.
-    st.session_state["uploader_nonce"] = st.session_state.get("uploader_nonce", 0) + 1
-
-
 def _render_footer(workflow: str = PURCHASE_WORKFLOW) -> None:
     """Show workflow-appropriate footer and the actual public runtime build."""
     from app.public_build import runtime_commit
@@ -1723,9 +1594,6 @@ def _render_footer(workflow: str = PURCHASE_WORKFLOW) -> None:
         # (tests/test_public_build_status.py).
         st.caption("Running code: " + (commit if commit else "build identifier unavailable"))
         if workflow == PURCHASE_WORKFLOW:
-            field_with_help(st.button, "Load synthetic quote", key="load_synthetic_test",
-                      help="Load a built-in example to explore quote review. This replaces the current browser draft without submitting a request.",
-                      on_click=_load_synthetic_quote_from_about)
             from app.owner_contacts_ui import render_owner_contacts
             render_owner_contacts()
 

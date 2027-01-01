@@ -7,6 +7,7 @@ from streamlit.testing.v1 import AppTest
 
 import app.web_ui as web_ui
 from app.po_step_spine import PO_STEPS, po_step_spine, po_step_states
+from synthetic_quote import build_analysis
 
 ROOT = Path(__file__).parents[1]
 
@@ -48,7 +49,7 @@ def test_po_step_spine_app_test_paste_journey_with_mocked_model(monkeypatch):
     _configure_smartsheet(monkeypatch)
     # Reuse only the built-in synthetic model output; no vendor call is made.
     monkeypatch.setattr(
-        web_ui, "analyze_quote", lambda _quote: web_ui._build_test_analysis()
+        web_ui, "analyze_quote", lambda _quote: build_analysis()
     )
     monkeypatch.setattr(
         web_ui, "build_msapo_pdf",
@@ -61,7 +62,7 @@ def test_po_step_spine_app_test_paste_journey_with_mocked_model(monkeypatch):
     assert markup.count('aria-current="step"') == 1
 
     app.radio[0].set_value("Paste text").run()
-    app.text_area[0].set_value(web_ui._build_test_analysis().scope_of_work).run()
+    app.text_area[0].set_value(build_analysis().scope_of_work).run()
     assert not app.exception
     _, states = _spine(app)
     assert states == ("complete", "complete", "current", "pending")
