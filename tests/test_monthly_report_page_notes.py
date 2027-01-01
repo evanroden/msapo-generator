@@ -15,7 +15,7 @@ from PIL import Image, ImageDraw
 from app import monthly_report_pdf_reader as reader, monthly_report_sources as sources, ocr
 from app.monthly_report_content_policy import page_fingerprint
 from app.monthly_report_extraction_coverage import source_coverage
-from app.monthly_report_model import ReportPeriod, ReportSource, synthetic_draft, synthetic_profiles
+from app.monthly_report_model import EvidenceFact, ReportPeriod, ReportSource, synthetic_draft, synthetic_profiles
 from app.monthly_report_source_manifest import source_manifest
 from app.monthly_report_source_readiness import (
     gating_reading_notices, noted_page, quiet_notes_caption, unresolved_reading_notices,
@@ -244,4 +244,17 @@ def test_a_vendor_report_with_photos_can_be_finished(monkeypatch, tmp_path):
     assert not state().reason
     assert "Step 2: Sources. Complete." in step()
     line = next(item.value for item in app.caption if item.value.startswith("All sources"))
-    assert " · 0 files limited · 0 pages unread · " in line
+    assert " · 0 issues need review · 0 files limited · 0 pages unread · " in line
+
+    # What the document reader noted about these pages is settled with them, in both counters.
+    draft = current_draft(app)
+    source = replace(draft.sources[0], facts=tuple(
+        EvidenceFact(f"synthetic-{page}", draft.sources[0].id, page, "completed", "Replaced the shaft seal.",
+                     "replaced the shaft seal") for page in (1, 2)))
+    draft = replace(draft, sources=(source,))
+    lines = {item.item_id: (item.state, item.destination) for item in source_coverage(draft, source, SourceContent(source)).items}
+    section = next(block.key for block in draft.blocks if block.asset_hashes)
+    assert lines["page:1:text"] == lines["fact:synthetic-1"] == ("applied", section)
+    assert lines["page:2:text"] == lines["fact:synthetic-2"] == ("excluded", "")
+    listed = {item.key: item.status for item in source_manifest(draft, source, SourceContent(source)).items}
+    assert listed["page:2"] == "excluded" and "included" not in listed.values(), listed

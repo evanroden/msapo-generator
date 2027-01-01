@@ -10,10 +10,11 @@ from dataclasses import dataclass, replace
 
 from app import monthly_report_sources as sources
 from app.monthly_report_content_policy import numeric_only_page, page_fingerprint, source_page_status, page_allowed
-from app.monthly_report_model import capital_row_within, used_block_keys
+from app.monthly_report_model import used_block_keys
 from app.monthly_report_source_readiness import (
     _INFORMATIONAL_NOTICES, _retained_item_notice, gating_reading_notices,
 )
+from app.monthly_report_source_rows import Settled, left_out_pages, settled_pages, settled_rows
 from app.monthly_report_source_scope import _covered_use, _source_id, source_uses
 
 
@@ -219,7 +220,20 @@ def source_manifest(draft, source, content=None):
     accepted = _accepted_uses(draft, source) if content is not None else ()
     sections = {spec.key: section.title for section in draft.sections for spec in section.blocks}
     approved_images = _reviewed_images(draft, source) if content is not None else {}
+    settled = settled_rows(draft, source, content, uses=uses, accepted=accepted) if content is not None else {}
     exclusions = dict(source.client_page_exclusions)
+    left_out = Settled("", "Deliberately excluded from this report (current page receipt).")
+    done_pages = settled_pages(source, content, settled) if settled else {}
+    if source.suffix != ".docx":
+        done_pages.update((number, Settled(key, "Current original page is reviewed and attached in the report."))
+                          for number, key in approved_images.items())
+    done_pages.update(dict.fromkeys(left_out_pages(source), left_out))
+
+    def outcome(done, open_reason):
+        """(section, status, reason) of one element, from what a person did with it."""
+        if done is None:
+            return "", "included", open_reason
+        return sections.get(done.section, done.section), "extracted" if done.section else "excluded", done.reason
     image_indexes = set(sources.image_numbers(content)) if content is not None else set()
     # A PDF may contain text and a picture on the same physical page. Avoid
     # claiming every text PDF page needs a duplicate image task; only selected
@@ -230,10 +244,9 @@ def source_manifest(draft, source, content=None):
 
     def decision(number):
         status, reason = source_page_status(source, number)
-        excluded = exclusions.get(number)
-        if excluded == page_fingerprint(source, number):
-            return "excluded", "Deliberately excluded from this report (current page receipt)."
-        if excluded:
+        if done_pages.get(number) is left_out:
+            return "excluded", left_out.reason
+        if exclusions.get(number):
             return "blocked", "Page exclusion belongs to an older source revision."
         if status in {"pricing", "legal", "signature"}:
             # Exact, unique, currently approved image occurrences have
@@ -266,6 +279,8 @@ def source_manifest(draft, source, content=None):
         if matching:
             add(f"page:{number}", "page", number, sections.get(matching[1], matching[1]),
                 "extracted", "Exact page text retained in a currently accepted report field.")
+        elif number in done_pages:
+            add(f"page:{number}", "page", number, *outcome(done_pages[number], ""))
         elif number in source.needs_vision and number not in approved_images:
             add(f"page:{number}", "page", number, "", "unreadable",
                 "Image or scan needs visual reading; upload acceptance is not evidence.")
@@ -307,54 +322,13 @@ def source_manifest(draft, source, content=None):
                 "Image retained for page/photo review; no current attached proof.")
 
     if content is not None:
-        accepted_rows = Counter()
-        row_sections = {}
-        from app.monthly_report_inspection_review import accepted_workbook_rows
-        accepted_inspections = accepted_workbook_rows(draft, source, content)
-        for use in accepted:
-            if use[0] != "rows":
-                continue
-            for index in range(1, len(content.tables) + 1):
-                if any(ref.startswith(f"{source.id}:{index}:") for ref in use[3]):
-                    width = len(content.tables[index - 1].columns)
-                    for row in use[2][1]:
-                        # The report's table has a Date and a Source column, the file perhaps not.
-                        if use[1] == "capital_renewal" and capital_row_within(use[2][0], row[:width], row):
-                            row = row[:width]
-                        identity = (index, tuple(row))
-                        accepted_rows[identity] += 1
-                        row_sections.setdefault(identity, use[1])
-        # A natively mapped row (CSV proposals into the design table) is an
-        # exact accepted destination for its source row once the source's
-        # site scope is established: the mapped wording is in the report,
-        # occurrence for occurrence. Without established scope the row is
-        # still awaiting confirmation and stays "included".
-        from app.monthly_report_source_scope import included_scope_valid
-        if included_scope_valid(draft, source):
-            from app.monthly_report_structured_uploads import mapped_row_origins
-            for use in uses:
-                if use[0] != "rows" or use[1] not in ("proposals", "capital_renewal"):
-                    continue
-                columns, block_rows = use[2]
-                remaining = Counter(tuple(row) for row in block_rows)
-                # The fullest first: a row that says less could be any of several.
-                for table_number, row_number, mapped in sorted(mapped_row_origins(
-                        content, use[1], columns, profile=draft.profile, period=draft.period),
-                        key=lambda origin: -sum(map(bool, origin[2]))):
-                    mapped = tuple(mapped)
-                    if remaining[mapped] <= 0 and use[1] == "capital_renewal":
-                        # The report may add a date or source, but must not lack one the file has.
-                        mapped = next((row for row, count in remaining.items()
-                                       if count > 0 and capital_row_within(columns, mapped, row)), mapped)
-                    if remaining[mapped] <= 0:
-                        continue
-                    remaining[mapped] -= 1
-                    if table_number > len(content.tables):
-                        continue
-                    source_row = content.tables[table_number - 1].rows[row_number - 1]
-                    identity = (table_number, tuple(source_row))
-                    accepted_rows[identity] += 1
-                    row_sections.setdefault(identity, use[1])
+        def add_table(key, number, states, reason):
+            """One table, summed up from its rows."""
+            kinds = set(states) - {"not_relevant"}
+            add(key, "table", number, "",
+                "not_relevant" if not kinds else "included" if "included" in kinds else
+                "extracted" if "extracted" in kinds else "excluded", reason)
+
         for number, table in enumerate(content.tables, 1):
             # Cached/legacy malformed data is an explicit blocker, not a
             # zero-row success and never a source of accepted row claims.
@@ -367,53 +341,38 @@ def source_manifest(draft, source, content=None):
                 continue
             row_states = []
             locations = sources.worksheet_row_locations(table) if source.suffix == ".xlsx" else ()
-            for index, row in enumerate(table.rows, 1):
-                identity = (number, tuple(row))
-                matched = accepted_rows[identity] > 0
-                if matched:
-                    accepted_rows[identity] -= 1
-                inspection = (number, index) in accepted_inspections
-                if inspection:
-                    matched = True
-                    row_sections[identity] = "activity_summary"
-                state = "extracted" if matched else "included"
-                section = row_sections.get(identity, "") if matched else ""
-                add(f"table:{number}:row:{index}", "row", number,
-                    sections.get(section, section), state,
-                    "Reviewed inspection row is bound to this original worksheet location." if inspection else
-                    "Exact accepted table-row occurrence." if matched else
-                    "Parsed source row has no exact accepted editable destination.",
+            for index in range(1, len(table.rows) + 1):
+                section, state, reason = outcome(settled.get((number, index)) or done_pages.get(number),
+                                                 "Parsed source row has no exact accepted editable destination.")
+                add(f"table:{number}:row:{index}", "row", number, section, state, reason,
                     locations[index - 1] if locations else
                     "Worksheet row location unavailable in this saved extraction."
                     if source.suffix == ".xlsx" else "")
                 row_states.append(state)
-            if not table.rows:
-                state = "not_relevant"
-            elif all(value == "extracted" for value in row_states):
-                state = "extracted"
-            elif all(value == "not_relevant" for value in row_states):
-                state = "not_relevant"
-            else:
-                state = "included"
-            add(f"table:{number}", "table", number, "", state,
-                f"Parsed table ({len(table.rows)} physical data rows); see its row occurrences.")
+            add_table(f"table:{number}", number, row_states,
+                      f"Parsed table ({len(table.rows)} physical data rows); see its row occurrences.")
         if source.suffix == ".docx":
             for table in content.docx_tables:
                 forced, decision_reason = decision(table.item_number)
+                row_states = []
                 for index, role in enumerate(table.row_roles, 1):
                     if forced == "excluded":
-                        state, reason = "excluded", decision_reason
+                        section, state, reason = "", "excluded", decision_reason
                     elif role == "repeated_header":
-                        state, reason = "not_relevant", "Proved repeated Word header; its original row is retained."
+                        section, state, reason = "", "not_relevant", "Proved repeated Word header; its original row is retained."
                     else:
-                        state, reason = "included", "Original Word row retained; no exact accepted row destination is proved."
-                    add(f"word:{table.item_id}:row:{index}", "row", table.item_number,
-                        "", state, reason)
-                table_state = "excluded" if forced == "excluded" else "included" if table.row_roles else "blocked"
-                table_reason = (decision_reason if forced == "excluded" else
-                    f"Original Word table contains {len(table.row_roles)} physical rows; inspect each occurrence."
-                    if table.row_roles else "Original Word table has no readable rows.")
-                add(f"word:{table.item_id}", "table", table.item_number, "", table_state, table_reason)
+                        section, state, reason = outcome(
+                            settled.get((table.item_number, index)),
+                            "Original Word row retained; no exact accepted row destination is proved.")
+                    add(f"word:{table.item_id}:row:{index}", "row", table.item_number, section, state, reason)
+                    row_states.append(state)
+                if forced == "excluded" or not table.row_roles:
+                    add(f"word:{table.item_id}", "table", table.item_number, "",
+                        "excluded" if forced == "excluded" else "blocked",
+                        decision_reason if forced == "excluded" else "Original Word table has no readable rows.")
+                else:
+                    add_table(f"word:{table.item_id}", table.item_number, row_states,
+                              f"Original Word table contains {len(table.row_roles)} physical rows; inspect each occurrence.")
     elif source.suffix in {".csv", ".xlsx", ".docx"}:
         add("tables:unknown", "table", None, "", "blocked",
             "Cannot verify table count until the original extraction is available.")
@@ -423,12 +382,10 @@ def source_manifest(draft, source, content=None):
                       isinstance(use[2], str) and fact.text.strip() and
                       fact.text.strip() in use[2] and
                       any(ref.startswith(f"{source.id}:{fact.page}:") for ref in use[3])), None)
-        section = match[1] if match else ""
         add(f"fact:{index}:{fact.id}", "fact",
             fact.page if 1 <= fact.page <= len(source.page_texts) else None,
-            sections.get(section, section), "extracted" if match else "included",
-            "Exact cited fact in accepted text." if match else
-            "Extracted fact has no exact accepted report destination.")
+            *outcome(Settled(match[1], "Exact cited fact in accepted text.") if match else done_pages.get(fact.page),
+                     "Extracted fact has no exact accepted report destination."))
 
     remaining = Counter(gating_reading_notices(draft.profile, source))
     for index, notice in enumerate(source.notices, 1):

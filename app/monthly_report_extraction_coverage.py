@@ -53,6 +53,7 @@ class CoverageLedger:
     compressed_images: int = 0
     deferred_review: int = 0
     deferred_excluded: int = 0
+    deferred_applied: int = 0
 
     @property
     def limited(self):
@@ -70,7 +71,7 @@ class CoverageLedger:
 
     @property
     def applied(self):
-        return sum(item.state == "applied" for item in self.items)
+        return self.deferred_applied + sum(item.state == "applied" for item in self.items)
 
     @property
     def excluded(self):
@@ -164,8 +165,11 @@ def source_coverage(draft, source, content=None, *, byte_count=None, include_wor
     from app.monthly_report_source_scope import source_uses, _covered_use
     from app.monthly_report_source_readiness import gating_reading_notices, noted_page, page_decided
     from app.monthly_report_content_policy import page_fingerprint
-    # Hash the large extracted source once, never once per ledger element.
+    from app.monthly_report_source_rows import Settled, left_out_pages, settled_pages, settled_rows
+    # Hash the large extracted source once, never once per ledger element. The
+    # same goes for a page's text: a sheet's rows all belong to one large page.
     source_revision = source.fingerprint
+    left_out = left_out_pages(source)
     from app.monthly_report_source_revision import same_source_reading
     stale_content = content is not None and not same_source_reading(source, content.source)
     if stale_content:
@@ -213,15 +217,27 @@ def source_coverage(draft, source, content=None, *, byte_count=None, include_wor
                     exclusions[identity] = receipt["reason"]
         except (TypeError, ValueError):
             continue
+    # What a person already did with this file: its reviewed rows and tables, and
+    # the original pages they put in the report.
+    settled = settled_rows(draft, source, content, uses=uses, accepted=accepted) if content is not None else {}
+    done_pages = settled_pages(source, content, settled) if settled else {}
+    if source.selected_pages and source.suffix != ".docx" and (source.suffix == ".pdf" or candidate_images):
+        from app.monthly_report_source_manifest import _reviewed_images
+        done_pages.update((number, Settled(key, "Reviewed original page attached in the report."))
+                          for number, key in _reviewed_images(draft, source).items())
+
+    def outcome(done, open_reason):
+        """The state of one element, from what a person did with it."""
+        return ({"state": "review", "reason": open_reason} if done is None else
+                {"state": "applied" if done.section else "excluded", "reason": done.reason, "destination": done.section})
+
     items = []
 
     def add(item_id, kind, page, value, *, state="review", reason="", destination="", location=""):
         item = CoverageItem(source.id, source.sha256, source_revision, item_id, kind,
                             page, _digest(value), state, reason, destination, location)
         # Native page omission remains a current source-bound human decision.
-        excluded_page = (0 < page <= len(source.page_texts)
-            and dict(source.client_page_exclusions).get(page) == page_fingerprint(source, page))
-        if excluded_page and item.state != "applied":
+        if page in left_out and item.state != "applied":
             item = replace(item, state="excluded",
                            reason="Explicitly omitted original page (current page receipt).")
         if item.state == "review":
@@ -249,8 +265,8 @@ def source_coverage(draft, source, content=None, *, byte_count=None, include_wor
                     state="applied", reason="Exact page text in an accepted contribution.",
                     destination=matching[0])
             else:
-                add(f"page:{number}:text", "text", number, text,
-                    reason="Parsed text has no exact accepted full-page destination.")
+                add(f"page:{number}:text", "text", number, text, **outcome(
+                    done_pages.get(number), "Parsed text has no exact accepted full-page destination."))
         elif number not in candidate_images:
             add(f"page:{number}:empty", "text", number, "",
                 state="blocked",
@@ -285,39 +301,17 @@ def source_coverage(draft, source, content=None, *, byte_count=None, include_wor
                         "Image-only or embedded visual needs native page/image review."),
                 destination=destination)
 
-    # Index accepted rows once. Rebuilding a complete accepted table per raw
-    # row makes ordinary 10k-row exports quadratic on every Streamlit rerun.
-    accepted_row_counts = Counter()
-    accepted_row_destinations = {}
-    for use in accepted:
-        if use[0] != "rows" or not isinstance(use[2], tuple):
-            continue
-        referenced_tables = {table_number for reference in use[3]
-                             for table_number in range(1, len(rows) + 1)
-                             if reference.startswith(f"{source.id}:{table_number}:")}
-        for table_number in referenced_tables:
-            for row in use[2][1]:
-                key = (table_number, tuple(row))
-                accepted_row_counts[key] += 1
-                accepted_row_destinations.setdefault(key, use[1])
     for table_number, table in enumerate(rows, 1):
         from app.monthly_report_sources import worksheet_row_locations
         locations = worksheet_row_locations(table) if source.suffix == ".xlsx" else ()
         for row_number, row in enumerate(table.rows, 1):
-            key = (table_number, tuple(row))
-            result = accepted_row_destinations.get(key, "") if accepted_row_counts[key] else ""
-            if result:
-                accepted_row_counts[key] -= 1
-            add(f"table:{table_number}:row:{row_number}", "row", table_number,
-                (table.columns, row), state="applied" if result else "review",
-                reason=("Exact accepted row in destination." if result else
-                        "Source row has no exact accepted destination."),
-                destination=result,
+            add(f"table:{table_number}:row:{row_number}", "row", table_number, (table.columns, row),
+                **outcome(settled.get((table_number, row_number)), "Source row has no exact accepted destination."),
                 location=(locations[row_number - 1] if locations else
                           "Worksheet row location unavailable in this saved extraction."
                           if source.suffix == ".xlsx" else ""))
-    deferred_review = deferred_excluded = 0
-    excluded_ids = {identity for identity, _ in exclusions} | {identity for identity, _ in legacy_exclusions}
+    deferred = Counter()
+    excluded_ids = {identity for identity, _ in exclusions}
     for table in word_tables:
         if not table.row_digests:
             add(f"word:{table.item_id}:empty", "table", table.item_number,
@@ -325,31 +319,20 @@ def source_coverage(draft, source, content=None, *, byte_count=None, include_wor
                 reason="This original Word table has no readable rows; inspect the original item.")
         row_prefix = f"word:{table.item_id}:row:"
         if not include_word_rows:
-            page_excluded = (dict(source.client_page_exclusions).get(table.item_number)
-                             == page_fingerprint(source, table.item_number))
-            matching_ids = {identity for identity in excluded_ids if identity.startswith(row_prefix)}
-            if page_excluded:
-                deferred_excluded += len(table.row_digests)
-            elif not matching_ids:
-                repeated = table.row_roles.count("repeated_header")
-                deferred_excluded += repeated
-                deferred_review += len(table.row_digests) - repeated
-            else:
-                for index, (digest, role) in enumerate(zip(table.row_digests, table.row_roles), 1):
-                    identity = row_prefix + str(index)
-                    value = (table.part, table.position, table.word_section, index, digest, role)
-                    if role == "repeated_header" or (identity in matching_ids and (identity, _digest(value)) in exclusions):
-                        deferred_excluded += 1
-                    else:
-                        deferred_review += 1
+            for index, (digest, role) in enumerate(zip(table.row_digests, table.row_roles), 1):
+                identity = row_prefix + str(index)
+                done = settled.get((table.item_number, index))
+                value = (table.part, table.position, table.word_section, index, digest, role)
+                deferred["applied" if done and done.section and role != "repeated_header" else
+                         "excluded" if done or table.item_number in left_out or role == "repeated_header"
+                         or identity in excluded_ids and (identity, _digest(value)) in exclusions else "review"] += 1
             continue
         for index, (digest, role) in enumerate(zip(table.row_digests, table.row_roles), 1):
-            repeated = role == "repeated_header"
+            done = (Settled("", "Proved repeated Word header; its original row is retained.")
+                    if role == "repeated_header" else settled.get((table.item_number, index)))
             add(row_prefix + str(index), "row", table.item_number,
                 (table.part, table.position, table.word_section, index, digest, role),
-                state="excluded" if repeated else "review",
-                reason=("Proved repeated Word header; its original row is retained." if repeated else
-                        "Original Word row retained; no exact accepted row destination is proved."))
+                **outcome(done, "Original Word row retained; no exact accepted row destination is proved."))
     if len(rows) > page_count:
         add("tables:page-mismatch", "parser", 0, (len(rows), page_count),
             state="blocked",
@@ -364,11 +347,9 @@ def source_coverage(draft, source, content=None, *, byte_count=None, include_wor
                          if use[0] == "text" and isinstance(use[2], str)
                          and fact.text.strip() and fact.text.strip() in use[2]
                          and page and any(ref.startswith(f"{source.id}:{page}:") for ref in use[3])), "")
-        add("fact:" + fact.id, "fact", page, (fact.kind, fact.text, fact.quote),
-            state="applied" if matching else "review",
-            reason=("Exact accepted fact in destination." if matching else
-                    "Classified fact is not confirmed in an accepted destination."),
-            destination=matching)
+        add("fact:" + fact.id, "fact", page, (fact.kind, fact.text, fact.quote), **outcome(
+            Settled(matching, "Exact accepted fact in destination.") if matching else done_pages.get(page),
+            "Classified fact is not confirmed in an accepted destination."))
 
     # The same notes ask here as in the file's own review, so a file that is
     # finished there is not reported as limited here.
@@ -395,7 +376,8 @@ def source_coverage(draft, source, content=None, *, byte_count=None, include_wor
                           len(rows) + len(word_tables) if content is not None else None, len(candidate_images), row_count,
                           len(source.facts), None, None, tuple(items),
                           compressed_images=_compressed_for_source(source),
-                          deferred_review=deferred_review, deferred_excluded=deferred_excluded)
+                          deferred_review=deferred["review"], deferred_excluded=deferred["excluded"],
+                          deferred_applied=deferred["applied"])
 
 
 def _compressed_for_source(source) -> int:

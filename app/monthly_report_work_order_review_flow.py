@@ -31,6 +31,13 @@ from app.monthly_report_service_call_mapping import (
 
 
 CALL_FIELDS = CALL_FIELDS  # Preserve the historical report-review export.
+LIST_COLUMNS = ("Work order", "Site", "Work date", "Completed date", "Recorded status", "PM / Non-PM", "Trade")
+
+
+def list_row(row):
+    """One reviewed work order as the report's list prints it."""
+    return (row.work_order, row.site, row.work_date, row.completed_date, row.status,
+            row.work_type or "Unclassified", row.trade)
 
 
 def encoded(value):
@@ -465,10 +472,7 @@ def cross_source_candidates(draft, bundle, included_tables=None):
             for row in table.rows if len(row) == 7
         }
         for older in _selected_work_order_claims(other):
-            printed = (older.work_order, older.site, older.work_date,
-                       older.completed_date, older.status,
-                       older.work_type or "Unclassified", older.trade)
-            if printed not in published_rows:
+            if list_row(older) not in published_rows:
                 continue
             for newer in by_event.get(older.event, ()):
                 candidate = compare_claims(older, newer, report_scope=bundle["scope"])
@@ -540,9 +544,7 @@ def reviewed_tables(draft, bundle, *, include_trades=False, skip_rows=(), allow_
             if not counts.overall.total:
                 continue
             accepted = [r for r in review.rows if r.key in counts.overall.row_keys]
-            tables.append(ReportTable(("Work order", "Site", "Work date", "Completed date", "Recorded status", "PM / Non-PM", "Trade"),
-                tuple((r.work_order, r.site, r.work_date, r.completed_date, r.status,
-                       r.work_type or "Unclassified", r.trade) for r in accepted), review.source_reference))
+            tables.append(ReportTable(LIST_COLUMNS, tuple(map(list_row, accepted)), review.source_reference))
             tables.append(counts.summary_table())
             if include_trades:
                 tables.append(ReportTable(("Uploaded sample trade", "Total", "Recorded completed", "Recorded open"),

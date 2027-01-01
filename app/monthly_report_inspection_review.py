@@ -768,13 +768,17 @@ def _published_tables_current(draft, value, block):
     return True
 
 
-def accepted_workbook_rows(draft, source, content):
-    """Identify only published inspection decisions bound to exact XLSX rows.
+def workbook_row_decisions(draft, source, content):
+    """(section, {(table, row): included}) for the XLSX rows a published review decided.
 
     The coverage view already has the bounded source extraction. Match its
     physical coordinates and original cells to the accepted decision and the
     exact published output row; never re-read the workbook or infer a match
     merely from a similar value. Old caches without coordinates stay pending.
+
+    Tables are published only after every row they were read from is decided. A
+    row whose reading is not included was therefore left out, or it is the same
+    or another reading of an inspection for which the person chose a different row.
     """
     from collections import Counter
     from app import monthly_report_sources as sources
@@ -786,15 +790,16 @@ def accepted_workbook_rows(draft, source, content):
     from app.monthly_report_page_reference import page_identity
     from app.monthly_report_model import used_block_keys
 
+    nothing = "", {}
     if source.suffix != ".xlsx" or len(content.tables) > MAX_TABLES:
-        return frozenset()
+        return nothing
     current = [item for item in draft.sources if item.id == source.id]
     if len(current) != 1 or current[0] != source:
-        return frozenset()
+        return nothing
     try:
         value = saved(draft)
         if not value or not value["published"]:
-            return frozenset()
+            return nothing
         destination = published_destination(value)
         block = next((item for item in draft.blocks if item.key == destination), None)
         active_sections = (section for section in draft.sections
@@ -803,11 +808,11 @@ def accepted_workbook_rows(draft, source, content):
         if (destination not in used_block_keys(draft) or block is None or block.source == "Omit"
                 or not any(any(spec.key == destination for spec in section.blocks)
                            for section in active_sections)):
-            return frozenset()
+            return nothing
         owned = [item for item in value["published"]
                  if (identity := page_identity(item["reference"])) and identity[0] == source.id]
-        if not owned or check_binding(draft):
-            return frozenset()
+        if source.id not in {reviewed for reviewed, _, _ in value["sources"]} or check_binding(draft):
+            return nothing
         choices = {}
         duplicate_choices = set()
         for decision in value["decisions"]:
@@ -819,14 +824,11 @@ def accepted_workbook_rows(draft, source, content):
             choices[choice] = decision
         available = Counter((item["reference"], tuple(item["columns"]), tuple(row))
                             for item in owned for row in item["rows"])
-        owned_references = {item["reference"] for item in owned}
         facilities = {facility.key: facility.title for facility in draft.profile.facilities}
-        accepted, scanned = set(), 0
+        decided, scanned = {}, 0
         source_fingerprint = source.fingerprint
         for number, table in enumerate(content.tables, 1):
             reference = sources.source_reference(source, number)
-            if reference not in owned_references:
-                continue
             mapping = _columns(table.columns)
             locations = sources.worksheet_row_locations(table)
             if (not _INSPECTION_LABEL.search(table.name) or _OTHER_FAMILY.search(table.name)
@@ -837,12 +839,14 @@ def accepted_workbook_rows(draft, source, content):
                 continue
             scanned += len(table.rows)
             if scanned > MAX_ROWS:
-                return frozenset()
+                return nothing
             scope_cache = {}
             for index, cells in enumerate(table.rows):
                 normalized = tuple(_text(cell) for cell in cells)
                 key = original_row_key(source.sha256, number, locations[index], normalized)
                 decision = choices.get(key)
+                if not decision and any(normalized):
+                    decided[number, index + 1] = False
                 if not decision or key in duplicate_choices:
                     continue
                 candidate = _row(draft.profile, draft.period, source, number, locations[index],
@@ -861,12 +865,12 @@ def accepted_workbook_rows(draft, source, content):
                     claim = (reference, columns, output)
                     if available[claim] > 0:
                         available[claim] -= 1
-                        accepted.add((number, index + 1))
+                        decided[number, index + 1] = True
                         break
-        return frozenset(accepted)
+        return destination, decided
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         # Coverage must never manufacture a success from a damaged receipt.
-        return frozenset()
+        return nothing
 
 
 def verify_output_sources(draft):

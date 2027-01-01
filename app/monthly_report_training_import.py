@@ -711,6 +711,21 @@ def reimport_training_review(previous: TrainingImportReview,
     return previous
 
 
+def _people(text):
+    return tuple(part.strip() for part in re.split(r";\s*", text) if part.strip())
+
+
+def report_row(review: TrainingImportReview, row: TrainingImportRow, report_year: int):
+    """One reviewed row as the report's sessions or yearly requirements table prints it."""
+    if review.kind == "events":
+        title, iso, mode, people, hours = row.values
+        return title.strip(), iso, mode, "; ".join(dict.fromkeys(_people(people))), hours.strip()
+    if review.source_year == report_year:
+        return row.values
+    # Another year's requirements say who needs what, never that it is done this year.
+    return (*row.values[:2], *("" if status == "" else "Not recorded" for status in row.values[2:]))
+
+
 def accepted_training_block(review: TrainingImportReview, block: ResolvedBlock,
                             *, expected_block_fingerprint: str,
                             carry_prior_requirements: bool = False):
@@ -756,7 +771,7 @@ def accepted_training_block(review: TrainingImportReview, block: ResolvedBlock,
                    and old != (name, iso, mode, people, hours) for old in existing):
                 raise ValueError("A manually edited Training session conflicts with the imported row.")
             table = add_event(table, title=name, when=date.fromisoformat(iso),
-                              mode=mode, participants=tuple(p.strip() for p in re.split(r";\s*", people) if p.strip()), hours=hours,
+                              mode=mode, participants=_people(people), hours=hours,
                               period=ReportPeriod(int(review.period_key[:4]),
                                                   int(review.period_key[-2:])))
         updated = apply_tables(block, None, table)
@@ -779,12 +794,7 @@ def accepted_training_block(review: TrainingImportReview, block: ResolvedBlock,
             if item.values in seen:
                 continue
             seen.add(item.values)
-            if year == report_year:
-                values.append(item.values)
-            else:
-                values.append((item.values[0], item.values[1],
-                               *("" if status == "" else "Not recorded"
-                                 for status in item.values[2:])))
+            values.append(report_row(review, item, report_year))
         matrix = validate_matrix(ReportTable(
             review.normalized_columns, tuple(values), year_matrix_reference(report_year)))
         existing = tuple(t for t in block.extra_tables if is_matrix_reference(t.reference))
