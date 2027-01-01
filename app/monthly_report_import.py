@@ -459,6 +459,11 @@ _SECTION_TERMS = {
 }
 
 
+# Sections that can precede the standing covered-asset list in a report.
+_AFTER_CAPITAL = frozenset({"issues", "proposals", "training"})
+_CONTRACT_ASSET_LIST = re.compile(r"contract\s+asset\s+list\b", re.IGNORECASE)
+
+
 def heading_fragment(text: str) -> str:
     """Remove ENFRA's adjacent footer from a heading, preserving its trailing title.
 
@@ -958,6 +963,12 @@ def inspect_docx(path: Path) -> DocxInspection:
                                 # Asset tracker screenshots under this heading
                                 # belong with the list they precede (#1780).
                                 content_slot = "end_of_life"
+                            elif (section in _AFTER_CAPITAL and table_element is None
+                                    and _CONTRACT_ASSET_LIST.match(text.strip())):
+                                # The standing covered-asset list often follows
+                                # the month's training notes. It is the contract's
+                                # list, not training or proposal wording (#1780).
+                                section, content_slot = "capital", "end_of_life"
                             if detected and detected != "unmatched":
                                 heading_fragments = []
                                 heading_positions = []

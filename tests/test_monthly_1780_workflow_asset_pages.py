@@ -202,3 +202,40 @@ def test_uploaded_asset_pages_print_before_the_list_in_a_saved_design(tmp_path):
         assert len(pictures) == len(tables) == 1
         assert texts.index(label) < pictures[0] < tables[0]
         assert "Synthetic pump" in texts[tables[0]]
+
+
+def test_asset_list_after_training_carries_as_the_standing_list(tmp_path):
+    """A covered-asset list that follows the training notes is the contract's
+    standing list, not training wording that starts fresh each month (#1780)."""
+    profile = synthetic_profiles()[0]
+    document = Document()
+    document.add_paragraph(profile.facilities[0].title)
+    document.add_paragraph("Operations and Maintenance Monthly Review")
+    document.add_paragraph("October 2026")
+    document.add_heading("9. Priority Capital Renewal List", 1)
+    capital = document.add_table(rows=2, cols=3)
+    for row, values in zip(capital.rows, (["Equipment Description", "End of Useful Life", "Summary"],
+                                          ["Synthetic renewal item", "2030", "Synthetic note"])):
+        for cell, value in zip(row.cells, values):
+            cell.text = value
+    document.add_heading("11. Training Summary", 1)
+    document.add_paragraph("Training provided")
+    document.add_paragraph("A synthetic operator completed a synthetic course in October 2026.")
+    document.add_paragraph("Contract Asset List – Synthetic Exhibit, Covered Equipment")
+    assets = document.add_table(rows=2, cols=4)
+    for row, values in zip(assets.rows, (["#", "Description", "Campus", "Designation"],
+                                         ["1", "Synthetic pump", profile.facilities[0].title, "P-1"])):
+        for cell, value in zip(row.cells, values):
+            cell.text = value
+    path = tmp_path / "synthetic-starting.docx"
+    document.save(path)
+    inspection = inspect_docx(Path(path))
+    table = next(item for item in inspection.items if item.kind == "table" and item.rows[0][0] == "#")
+    assert (table.section, table.suggested_slot) == ("capital", "end_of_life")
+    training = [item for item in inspection.items if item.kind == "text" and "synthetic course" in item.text]
+    assert training and training[0].section == "training"
+    analysis = analyze_starting_report(inspection, profile, ReportPeriod(2026, 11))
+    plans = automatic_section_plans(inspection, analysis, profile=profile, period=ReportPeriod(2026, 11))
+    assert plans["capital"]["destinations"][table.id] == "end_of_life"
+    assert table.id in plans["capital"]["selected"]
+    assert table.id not in plans["training"]["destinations"]
