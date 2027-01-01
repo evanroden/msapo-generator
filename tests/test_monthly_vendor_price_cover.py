@@ -183,3 +183,47 @@ def test_word_file_holds_only_the_covered_picture_and_no_price_text(monkeypatch,
         assert "pump" in read.casefold()
         for price in ("95.00", "285.00", "1,234.00", "45.00"):
             assert price not in read
+
+
+def _page(items):
+    pdf = fitz.open()
+    page = pdf.new_page()
+    for x, y, text in items:
+        page.insert_text((x, y), text)
+    return pdf, page
+
+
+def test_a_page_is_refused_when_any_price_in_its_text_has_no_box():
+    """One placed price is not enough: every amount the text shows must be covered."""
+    pdf, page = _page([(40, 60, "Invoice total: $95.00")])
+    with pdf:
+        assert cover_boxes(page, "Invoice total: $95.00\nInvoice total: $500.00") is None
+        assert cover_boxes(page, page.get_text())
+
+
+def test_an_amount_in_the_cell_after_its_currency_sign_is_covered():
+    pdf, page = _page([(40, 60, "Total due"), (300, 60, "$"), (320, 60, "500")])
+    with pdf:
+        boxes = cover_boxes(page, page.get_text())
+        amount = next(word for word in page.get_text("words") if word[4] == "500")
+        assert boxes and any(box[0] <= amount[0] and box[2] >= amount[2] for box in boxes)
+
+
+def test_an_amount_on_the_line_after_its_currency_sign_is_covered():
+    pdf, page = _page([(40, 60, "Balance $"), (40, 80, "500")])
+    with pdf:
+        boxes = cover_boxes(page, page.get_text())
+        amount = next(word for word in page.get_text("words") if word[4] == "500")
+        assert boxes and any(box[1] <= amount[1] and box[3] >= amount[3] for box in boxes)
+
+
+def test_a_currency_sign_whose_amount_cannot_be_placed_keeps_the_page_out():
+    pdf, page = _page([(40, 60, "Balance"), (300, 60, "CAD"), (40, 100, "("), (40, 140, "500"),
+                       (40, 180, ")")])
+    with pdf:
+        text = "Balance\nCAD\n(\n500\n)"
+        assert cover_boxes(page, text) is None
+
+
+def test_pictures_covered_under_an_older_rule_are_made_again():
+    assert sources.COVERED_PURPOSE.endswith("-prices-covered-v2")
