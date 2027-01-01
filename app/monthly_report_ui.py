@@ -83,6 +83,15 @@ def render_monthly_report_workflow(browser_token: str, browser_timezone: str = "
     administration = st.query_params.get("monthly_admin")
     mode = selected if selected in {"isolated", "fixtures", "logo-recovery"} else "live"
     requested = mode != "live"
+    if requested:
+        from app.monthly_report_testing import test_mode_available
+        if not test_mode_available():
+            # Never fall through to the live report from an old test link: a
+            # person or script that expected a scratch space must stop here.
+            st.title("Monthly report")
+            st.info("This site has no test mode. Open the Monthly report to continue.")
+            st.link_button("Open Monthly report", "?workflow=monthly")
+            return
     last = st.session_state.get("_monthly_report_storage_mode")
     if last != mode and (last is not None or requested):
         # A Streamlit session that switches modes must not reuse a report

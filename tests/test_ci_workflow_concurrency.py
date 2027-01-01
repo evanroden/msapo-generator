@@ -6,9 +6,6 @@ import re
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 EXEMPT = {
-    "monthly-live-qa.yml",
-    "shared-archive-redeploy-readonly.yml",
-    "shared-fixture-redeploy-readonly.yml",
 }
 EXPECTED_GROUP = "  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref || github.run_id }}"
 EXPECTED_TESTS_GROUP = "  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && format('push-{0}-{1}', github.ref, github.sha) || github.run_id }}"
