@@ -335,6 +335,12 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
             plan["prior_capital_notes"] = tuple(old["prior_capital_notes"])
             plan["prior_capital_source_period"] = old.get("prior_capital_source_period")
             plan["auto_notes"] = tuple(old.get("auto_notes", ()))
+        # The carried covered-asset list beside Training keeps its standing
+        # role when the card is opened or edited (#1780).
+        standing = (set(old.get("standing_asset_list", ()))
+                    if inspection is not None and old.get("source_sha256") == inspection.sha256 else set())
+        if standing:
+            plan["standing_asset_list"] = [i for i in old.get("standing_asset_list", ()) if i in standing]
         capital_captions = (dict(old.get("prior_capital_captions", ()))
                             if same_capital_source else {})
         if capital_captions:
@@ -426,7 +432,12 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
             # A picture's or contact table's own title is shown and corrected with it.
             titles = (read_titles(inspection.items) if section.key == "organization" and inspection is not None
                       else PictureTitles({}, {}, {}))
-            texts = [i for i in items if i.kind == "text" and i.id not in capital_captions and i.id not in titles.owners]
+            texts = [i for i in items if i.kind == "text" and i.id not in capital_captions and i.id not in titles.owners
+                     and i.id not in standing]
+            for heading in (i for i in items if i.kind == "text" and i.id in standing):
+                plan["selected"].append(heading.id)
+                plan["texts"][heading.id] = heading.text
+                plan["destinations"][heading.id] = old.get("destinations", {}).get(heading.id, heading.suggested_slot)
             if section.key != "other" and (old.get("period_review_items") or old.get("automatic")):
                 # Period review may not bring explicitly old prose back merely
                 # because it shares a section with unfinished, undated work.
@@ -514,7 +525,7 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                 table_slot = old.get("destinations", {}).get(item.id, item.suggested_slot)
                 if table_slot not in known_blocks:
                     table_slot = default_slot(section.key) if section.key in section_keys else ""
-                monthly_table = table_slot in MONTHLY_CARRYOVER_BLOCKS
+                monthly_table = table_slot in MONTHLY_CARRYOVER_BLOCKS and item.id not in standing
                 if monthly_table:
                     if item.id not in plan.setdefault("monthly_not_carried", []):
                         plan["monthly_not_carried"].append(item.id)

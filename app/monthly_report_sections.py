@@ -173,8 +173,12 @@ def _standing_asset_item(plan, item):
     """
     if item.id not in plan.get("standing_asset_list", ()):
         return False
-    from app.monthly_report_start_import import standing_asset_heading
-    return item.kind == "table" or (item.kind == "text" and standing_asset_heading(item.text))
+    from app.monthly_report_start_import import asset_list_columns, standing_asset_heading
+    if item.kind == "table":
+        table, _ = table_without_prices(item)
+        # A headerless continuation carries with the list it continues.
+        return bool(table) and (asset_list_columns(table.columns) or not any(table.columns))
+    return item.kind == "text" and standing_asset_heading(item.text)
 
 
 def _retain_monthly_asset_schema(grouped, slot, item, plan):

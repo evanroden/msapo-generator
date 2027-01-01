@@ -829,6 +829,13 @@ def standing_asset_heading(text) -> bool:
             and bool(re.match(r"contract\s+asset\s+(?:list|end\s+of\s+useful\s+life)", text, re.I)))
 
 
+def asset_list_columns(columns) -> bool:
+    """A covered-asset list: an asset identifier or designation and life year."""
+    from app.monthly_report_training_asset_scope import _asset_table
+    from app.monthly_report_capital_replacement import _columns
+    return bool(_asset_table(columns) or _columns(columns, ("asset", "year")))
+
+
 def end_of_life_table(table) -> bool:
     """A covered-asset table: facility + asset + replacement timing, no recommendation."""
     roles = _heading_roles(table.columns)
@@ -925,11 +932,21 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
         # The contract's covered-asset list can follow this month's training
         # notes. From its title on, its title and tables are standing content
         # that carries into the new month beside fresh training (#1780).
-        asset_list = False
+        asset_list, asset_width = False, None
         for item in section.items:
             if (section.key in ("training", "issues") and item.kind == "text"
                     and standing_asset_heading(item.text)):
                 asset_list = True
+            standing_table = False
+            if asset_list and item.kind == "table":
+                listed = table_without_prices(item)[0]
+                columns = listed.columns if listed else ()
+                standing_table = (asset_list_columns(columns)
+                                  or asset_width is not None and len(columns) == asset_width)
+                if standing_table:
+                    asset_width = len(columns)
+                else:
+                    asset_list, asset_width = False, None
             slot = item.suggested_slot
             if native_design and slot.startswith("divider_"):
                 # Record the exact source image consumed by the native design.
@@ -1185,7 +1202,7 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
             if item.kind == "text":
                 plan["texts"][item.id] = item.text
             if (asset_list and slot in ("training_summary", "equipment_issues")
-                    and (item.kind == "table" or standing_asset_heading(item.text))):
+                    and (standing_table or item.kind == "text" and standing_asset_heading(item.text))):
                 plan["selected"].append(item.id)
                 plan.setdefault("standing_asset_list", []).append(item.id)
             elif slot in MONTHLY_CARRYOVER_BLOCKS:

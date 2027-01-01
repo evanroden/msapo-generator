@@ -204,6 +204,64 @@ def test_uploaded_asset_pages_print_before_the_list_in_a_saved_design(tmp_path):
         assert "Synthetic pump" in texts[tables[0]]
 
 
+def _training_with_asset_list(tmp_path, profile):
+    document = Document()
+    document.add_paragraph(profile.facilities[0].title)
+    document.add_paragraph("Operations and Maintenance Monthly Review")
+    document.add_paragraph("October 2026")
+    document.add_heading("11. Training Summary", 1)
+    document.add_paragraph("A synthetic operator completed a synthetic course in October 2026.")
+    document.add_paragraph("Contract Asset List – Synthetic Exhibit, Covered Equipment")
+    assets = document.add_table(rows=2, cols=4)
+    for row, values in zip(assets.rows, (["Description", "Campus", "Designation", "End of Useful Life"],
+                                         ["Synthetic pump", profile.facilities[0].title, "P-1", "2031"])):
+        for cell, value in zip(row.cells, values):
+            cell.text = value
+    path = tmp_path / "synthetic-training-assets.docx"
+    document.save(path)
+    return path
+
+
+CARD = """
+from pathlib import Path
+import streamlit as st
+from app.monthly_report_import import inspect_docx
+from app.monthly_report_model import ReportPeriod, synthetic_profiles
+from app.monthly_report_section_ui import _section_card
+from app.monthly_report_sections import section_reviews
+from app.monthly_report_start_import import analyze_starting_report, automatic_section_plans
+period = ReportPeriod(2026, 11)
+profile = synthetic_profiles()[0]
+path = Path(st.session_state.path)
+inspection = inspect_docx(path)
+if "plans" not in st.session_state:
+    st.session_state.plans = automatic_section_plans(
+        inspection, analyze_starting_report(inspection, profile, period), profile=profile, period=period)
+def field(key, default):
+    st.session_state.setdefault(key, default)
+    return key
+training = next(s for s in section_reviews(inspection) if s.key == "training")
+_section_card(training, path, inspection, period, "assets-test", field, st.session_state.plans,
+              True, profile=profile)
+"""
+
+
+def test_opening_the_training_card_keeps_the_carried_asset_list(tmp_path):
+    from streamlit.testing.v1 import AppTest
+    profile = synthetic_profiles()[0]
+    path = _training_with_asset_list(tmp_path, profile)
+    inspection = inspect_docx(Path(path))
+    ids = {item.id for item in inspection.items
+           if item.kind == "table" or item.text.startswith("Contract Asset List")}
+    app = AppTest.from_string(CARD, default_timeout=30)
+    app.session_state.path = str(path)
+    app.run()
+    assert not app.exception
+    plan = app.session_state.plans["training"]
+    assert ids <= set(plan["selected"]) and ids <= set(plan["standing_asset_list"])
+    assert not ids & set(plan.get("monthly_not_carried", ()))
+
+
 def test_asset_list_after_training_carries_as_the_standing_list(tmp_path):
     """A covered-asset list that follows the training notes is the contract's
     standing list: it carries filled, after fresh training (#1780)."""
@@ -236,10 +294,16 @@ def test_asset_list_after_training_carries_as_the_standing_list(tmp_path):
                                          ["1", "Synthetic pump", profile.facilities[0].title, "P-1", "2031"])):
         for cell, value in zip(row.cells, values):
             cell.text = value
+    roster = document.add_table(rows=2, cols=3)
+    for row, values in zip(roster.rows, (["Attendee", "Course", "Completed"],
+                                         ["Synthetic operator", "Synthetic course", "2026-10-20"])):
+        for cell, value in zip(row.cells, values):
+            cell.text = value
     path = tmp_path / "synthetic-starting.docx"
     document.save(path)
     inspection = inspect_docx(Path(path))
     table = next(item for item in inspection.items if item.kind == "table" and item.rows[0][0] == "#")
+    attendance = next(item for item in inspection.items if item.kind == "table" and item.rows[0][0] == "Attendee")
     texts = {item.text: item.id for item in inspection.items if item.kind == "text"}
     heading = texts["Contract Asset List – Synthetic Exhibit, Covered Equipment"]
     analysis = analyze_starting_report(inspection, profile, ReportPeriod(2026, 11))
@@ -247,6 +311,7 @@ def test_asset_list_after_training_carries_as_the_standing_list(tmp_path):
     training = plans["training"]
     assert training["approved"]
     assert {table.id, heading} <= set(training["selected"])
+    assert attendance.id not in training["selected"]  # Monthly work after the list starts fresh.
     # Training prose, including prose that names the list, still starts fresh.
     for prose in ("A synthetic operator completed a synthetic course in October 2026.",
                   "Contract Asset List was reviewed during synthetic operator training."):
@@ -264,6 +329,13 @@ def test_asset_list_after_training_carries_as_the_standing_list(tmp_path):
                                                       "P-1", "2031"),)]
     assert block.text == "Contract Asset List – Synthetic Exhibit, Covered Equipment"
     assert block.extra_tables[0].lead == block.text  # It follows this month's training pages.
+    # Rolling the saved report into the next month keeps the list and title.
+    from app.monthly_report_model import ReportDraft, known_sections
+    from app.monthly_report_setup import new_month_draft
+    draft = ReportDraft(profile, ReportPeriod(2026, 11), "Synthetic Editor", known_sections(), (block,))
+    rolled = next(b for b in new_month_draft(draft, ReportPeriod(2026, 12)).blocks if b.key == "training_summary")
+    assert [t.rows for t in rolled.extra_tables] == [t.rows for t in block.extra_tables]
+    assert rolled.text == block.text
 
 
 def test_a_table_moved_under_its_heading_keeps_with_it():

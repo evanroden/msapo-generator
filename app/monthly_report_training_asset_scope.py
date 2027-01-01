@@ -37,8 +37,10 @@ def _site_columns(columns):
 def _asset_table(columns):
     if any(_name(title) in _ASSET_IDS for title in columns):
         return True
-    # The contract's covered-asset list carried beside Training (#1780).
-    return bool(_site_columns(columns)) and any(_name(title) in _ASSET_LIST_FIELDS for title in columns)
+    # The contract's covered-asset list carried beside Training (#1780). Its
+    # rows name their site in a column or under campus band rows; a list
+    # with neither is this report's own and stays untouched (_band_sites).
+    return any(_name(title) in _ASSET_LIST_FIELDS for title in columns)
 
 
 def _row_site_label(row, columns, site):

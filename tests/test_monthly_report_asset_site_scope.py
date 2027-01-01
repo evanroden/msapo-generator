@@ -434,3 +434,15 @@ def test_the_carried_asset_list_beside_training_shows_only_the_report_site(sites
     rows = table_text(scope_asset_tables_to_report(draft).blocks[0].extra_tables[0])
     assert rows == [("NORTH CAMPUS", "", "", "", ""),
                     ("1", "Synthetic pump", "North Campus", "Central Plant", "2031")]
+
+
+def test_a_carried_designation_list_grouped_under_campus_bands_is_scoped(sites):
+    training = SectionSpec("training", "11", "Training Summary", (BlockSpec("training_summary", "rich_text"),))
+    table = ReportTable(("Description", "Designation", "End of Useful Life"), (
+        ("NORTH CAMPUS", "", ""), ("Synthetic pump", "P-1", "2031"),
+        ("SOUTH CAMPUS", "", ""), ("Synthetic chiller", "CH-1", "2030")))
+    block = ResolvedBlock("training_summary", "Last month", text="Contract Asset List", extra_tables=(table,))
+    profile = ReportProfile(CONTRACT, "synthetic-asset-scope", "Synthetic asset scope report", (NORTH,))
+    draft = ReportDraft(profile, ReportPeriod(2026, 11), "Synthetic reviewer", (training,), (block,))
+    rows = table_text(scope_asset_tables_to_report(draft).blocks[0].extra_tables[0])
+    assert rows == [("NORTH CAMPUS", "", ""), ("Synthetic pump", "P-1", "2031")]
