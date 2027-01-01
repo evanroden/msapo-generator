@@ -217,6 +217,16 @@ def _training_with_asset_list(tmp_path, profile):
                                          ["Synthetic pump", profile.facilities[0].title, "P-1", "2031"])):
         for cell, value in zip(row.cells, values):
             cell.text = value
+    continuation = document.add_table(rows=1, cols=4)
+    for cell, value in zip(continuation.rows[0].cells,
+                           ["Synthetic fan", profile.facilities[0].title, "F-1", "2033"]):
+        cell.text = value
+    document.add_paragraph("Contract Asset End of Useful Life Schedule")
+    schedule = document.add_table(rows=2, cols=4)
+    for row, values in zip(schedule.rows, (["Description", "Campus", "Designation", "End of Useful Life"],
+                                           ["Synthetic boiler", profile.facilities[0].title, "B-1", "1999"])):
+        for cell, value in zip(row.cells, values):
+            cell.text = value
     path = tmp_path / "synthetic-training-assets.docx"
     document.save(path)
     return path
@@ -260,6 +270,19 @@ def test_opening_the_training_card_keeps_the_carried_asset_list(tmp_path):
     plan = app.session_state.plans["training"]
     assert ids <= set(plan["selected"]) and ids <= set(plan["standing_asset_list"])
     assert not ids & set(plan.get("monthly_not_carried", ()))
+    order = [item.id for item in inspection.items]
+    assert plan["selected"] == sorted(plan["selected"], key=order.index)
+    # Built from the reviewed card, each table keeps its own title and the
+    # continuation keeps its first row under the list's schema.
+    from app.monthly_report_start_import import build_starting_import
+    mapped, _ = build_starting_import(path, inspection, (plan,), profile=profile,
+                                      period=ReportPeriod(2026, 11))
+    block = next(b for b in mapped.blocks if b.key == "training_summary")
+    assert [(t.anchor, [r[0] for r in t.rows]) for t in block.extra_tables] == [
+        ("Contract Asset List – Synthetic Exhibit, Covered Equipment", ["Synthetic pump"]),
+        ("Contract Asset List – Synthetic Exhibit, Covered Equipment", ["Synthetic fan"]),
+        ("Contract Asset End of Useful Life Schedule", ["Synthetic boiler"])]
+    assert all(t.columns == block.extra_tables[0].columns for t in block.extra_tables)
 
 
 def test_asset_list_after_training_carries_as_the_standing_list(tmp_path):

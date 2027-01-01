@@ -175,9 +175,9 @@ def _standing_asset_item(plan, item):
         return False
     from app.monthly_report_start_import import asset_list_columns, standing_asset_heading
     if item.kind == "table":
-        table, _ = table_without_prices(item)
-        # A headerless continuation carries with the list it continues.
-        return bool(table) and (asset_list_columns(table.columns) or not any(table.columns))
+        # A continuation carries under the list's schema the plan gave it.
+        table = plan.get("tables", {}).get(item.id) or table_without_prices(item)[0]
+        return bool(table) and asset_list_columns(table.columns)
     return item.kind == "text" and standing_asset_heading(item.text)
 
 

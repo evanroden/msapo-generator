@@ -737,6 +737,10 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                 plan["selected"].append(caption.id)
                 plan["texts"][caption.id] = caption.text
                 plan["destinations"][caption.id] = "capital_renewal"
+        if plan.get("standing_asset_list") and inspection is not None:
+            # Each carried table follows its own title: keep source order (#1780).
+            order = {item.id: index for index, item in enumerate(inspection.items)}
+            plan["selected"] = sorted(plan["selected"], key=lambda identity: order.get(identity, len(order)))
         _approve_plan(plan, p, field, old, plans, blocking,
                       quote_price_risk=_explicit_quote_price_risk(section, inspection),
                       status_slot=status_slot)
@@ -768,7 +772,9 @@ def _approve_plan(plan, p, field, old, plans, blocking, *, quote_price_risk=Fals
     # month-review requirement on any included paragraph still applies.
     if combined and combined[0] in selected:
         selected.update(combined)
-    period_selected = [i for i in plan.get("period_review_items", ()) if i in selected]
+    # The carried covered-asset list is standing content, not this month's work.
+    standing = set(plan.get("standing_asset_list", ()))
+    period_selected = [i for i in plan.get("period_review_items", ()) if i in selected and i not in standing]
     if period_selected and not plan.get("omit"):
         period_reviewed = st.checkbox(
             "This work belongs in " + plan.get("period_review_label", "this month"),

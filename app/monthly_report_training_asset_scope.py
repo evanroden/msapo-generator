@@ -50,6 +50,13 @@ def _row_site_label(row, columns, site):
     return row[site]
 
 
+def _category_band(row, columns, site, facilities):
+    """A band such as NEW EQUIPMENT beside a site column names no campus."""
+    from app.monthly_report_asset_site_scope import _CAMPUS_BAND, _campus_key
+    label = _band_label(row, columns) if site else ''
+    return bool(label) and not _campus_key(label, facilities) and not _CAMPUS_BAND.search(label)
+
+
 def _groups(tables):
     """Keep headerless continuations attached to their identifiable table."""
     groups = []
@@ -126,6 +133,8 @@ def _bad_group(group, facilities):
         for row in table.rows:
             if not any(str(cell or '').strip() for cell in row):
                 continue
+            if _category_band(row, columns, site, facilities):
+                continue
             if len(row) != len(columns) or not _campus_key(_row_site_label(row, columns, site), facilities):
                 return True
     return False
@@ -181,10 +190,17 @@ def scope_training_asset_tables(draft):
                 continue
             if positions:
                 site = positions[0]
-                row_sites = tuple(
-                    _campus_key(_row_site_label(row, columns, site), facilities)
-                    if len(row) == len(columns) else None
-                    for table in group for row in table.rows)
+                rows = [row for table in group for row in table.rows]
+                sites = [_campus_key(_row_site_label(row, columns, site), facilities)
+                         if len(row) == len(columns) else None for row in rows]
+                # A category band goes with the campus of the rows it heads.
+                following = None
+                for index in reversed(range(len(rows))):
+                    if _category_band(rows[index], columns, site, facilities):
+                        sites[index] = following
+                    elif any(str(cell or '').strip() for cell in rows[index]):
+                        following = sites[index]
+                row_sites = tuple(sites)
             else:
                 row_sites = _band_sites(group, facilities)
                 if row_sites is None:
