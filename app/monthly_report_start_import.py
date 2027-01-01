@@ -116,21 +116,134 @@ def cover_report_periods(inspection):
     return tuple(sorted(periods))
 
 
-def source_sites(inspection, known_sites):
-    """Match complete known names/aliases on the actual cover, not body pages."""
-    cover = " " + _words("\n".join(authoritative_cover_lines(inspection))) + " "
+# Words that many sites share. They never tell one site from another.
+GENERAL_SITE_WORDS = frozenset({
+    "and", "building", "campus", "center", "centre", "clinic", "community", "facility",
+    "health", "healthcare", "hospital", "medical",
+})
+_PLURAL_SITE_WORD = re.compile(r"\b(building|campus|center|centre|clinic|hospital)(?:e?s)\b")
+_JOINING = r"[^\S\n]*(?:&|\+|/|\band\b)[^\S\n]*"
+# Whoever prepared the report is not one of its sites.
+_SIGNED_LINE = re.compile(
+    r"^\W*(?:prepared|submitted|written|issued|presented|compiled|reviewed|approved|signed)\b|@", re.I)
+
+
+def _site_terms(site):
+    """A site's complete names as plain words, with and without a joining "and" or "&"."""
+    terms = []
+    for name in (site.title, *site.aliases):
+        spelled = _words(name.replace("&", " and "))
+        terms += (_words(name), spelled, " ".join(w for w in spelled.split() if w != "and"))
+    return tuple(dict.fromkeys(filter(None, terms)))
+
+
+def _site_initials(site):
+    """The capitals a longer site name is written as: USH, UMMC, NWCH."""
+    found = []
+    for name in (site.title, *site.aliases):
+        words = [w for w in re.findall(r"[A-Za-z][A-Za-z'\u2019]*", name) if w.casefold() not in ("and", "the")]
+        if len(words) > 2:
+            found.append("".join(w[0] for w in words).casefold())
+    return found
+
+
+def _short_names(site):
+    """A site's own words, without the closing "Hospital" or "Medical Center"."""
+    found = []
+    for words in (_words(name).split() for name in (site.title, *site.aliases)):
+        found += (" ".join(words[:end]) for end in range(1, len(words))
+                  if set(words[end:]) <= GENERAL_SITE_WORDS and not set(words[:end]) <= GENERAL_SITE_WORDS)
+    return found
+
+
+def _names_of_one(sites, names_of, *, taken=()):
+    """{name: its site} for the names that exactly one of these sites has."""
+    owners = {}
+    for site in sites:
+        for name in names_of(site):
+            owners.setdefault(name, {})[site.key] = site
+    return {name: next(iter(found.values())) for name, found in owners.items()
+            if len(found) == 1 and name not in taken}
+
+
+def _joined_sites(line, names, initials):
+    """Two or more sites joined in one line: "Unity and USH", "North, East & West Hospitals".
+
+    Each name must stand directly at the joining word and belong to another
+    site, so "Operations and Maintenance" or a town after a hospital adds none.
+    """
+    if not re.search(_JOINING, line, re.I):
+        return ()
+
+    def beside(text, *, before):
+        capitals = re.search(r"\b([A-Z]{3,})\W*$" if before else r"^\W*([A-Z]{3,})\b", text)
+        if capitals and capitals[1].casefold() in initials:
+            return initials[capitals[1].casefold()]
+        words = _words(_PLURAL_SITE_WORD.sub(r"\1", text.casefold())).split()
+        for length in range(len(words), 0, -1):
+            if site := names.get(" ".join(words[-length:] if before else words[:length])):
+                return site
+        return None
+
+    # "A, B and C" is one list. A comma alone also stands before a town.
+    parts = re.split(_JOINING + r"|[^\S\n]*,[^\S\n]*", line, flags=re.I)
+    pairs = ((beside(left, before=True), beside(right, before=False)) for left, right in zip(parts, parts[1:]))
+    return tuple(site for left, right in pairs if left and right and left.key != right.key for site in (left, right))
+
+
+def cover_site_names(inspection, known_sites):
+    """(site, its name) for the known sites the actual cover names, never from body pages.
+
+    A complete name or alternate name counts wherever the cover writes it. A
+    longer name also counts in its capitals (USH), and a short name where the
+    cover joins it to another site (Unity and USH).
+    """
+    known_sites = tuple(known_sites)
+    lines = authoritative_cover_lines(inspection)
+    cover = " " + _words("\n".join(lines)) + " "
+    complete = _names_of_one(known_sites, _site_terms)
+    written = {term for site in known_sites for term in _site_terms(site)}
+    initials = _names_of_one(known_sites, _site_initials, taken=written)
+    names = {**_names_of_one(known_sites, _short_names, taken=written), **complete}
+    shortened = {}
+    for line in (line for line in lines if not _SIGNED_LINE.search(line)):
+        found = [initials.get(word.casefold()) for word in re.findall(r"\b[A-Z]{3,}\b", line)]
+        shortened.update((site.key, site) for site in (*found, *_joined_sites(line, names, initials)) if site)
     matches = []
     for site in known_sites:
-        for name in (site.title, *site.aliases):
-            term = _words(name)
-            if term and " " + term + " " in cover:
-                matches.append((site, term))
+        matches += ((site, term) for term in _site_terms(site) if " " + term + " " in cover)
+        if site.key in shortened:
+            matches.append((site, _words(site.title)))
     # A short alias such as Unity must not manufacture a second site when the
     # document explicitly names Unity Specialty Hospital.
-    return tuple({site.key: site for site, term in matches
-                  if not any(other.key != site.key and term != longer
-                             and " " + term + " " in " " + longer + " "
-                             for other, longer in matches)}.values())
+    return tuple((site, term) for site, term in matches
+                 if not any(other.key != site.key and term != longer
+                            and " " + term + " " in " " + longer + " "
+                            for other, longer in matches))
+
+
+def source_sites(inspection, known_sites):
+    """The known sites the actual cover names, never from body pages."""
+    return tuple({site.key: site for site, _ in cover_site_names(inspection, known_sites)}.values())
+
+
+def cover_group(inspection, contract, profiles):
+    """The saved multi-site report whose own group name this cover carries, if only one fits."""
+    cover = " " + _words("\n".join(authoritative_cover_lines(inspection))) + " "
+    groups = [p for p in profiles if p.contract == contract and _named_group(p)
+              and " " + _words(p.title) + " " in cover]
+    memberships = {tuple(sorted(f.key for f in p.facilities)) for p in groups}
+    return groups[0] if len(memberships) == 1 else None
+
+
+def cover_sites(inspection, contract, known_sites, profiles):
+    """The sites a cover names, or the confirmed sites of the group it names."""
+    sites = source_sites(inspection, known_sites)
+    group = cover_group(inspection, contract, profiles)
+    # A known group name supplies its already confirmed membership.
+    if group is not None and {s.key for s in sites} <= {s.key for s in group.facilities}:
+        return group.facilities
+    return sites
 
 
 def mentioned_periods(text):
@@ -262,17 +375,8 @@ def analyze_starting_report(inspection, profile, period, known_sites=(), *, conf
             known[prior.key] = replace(prior, aliases=tuple(dict.fromkeys((*prior.aliases, *(n for n in (site.title, *site.aliases) if n != prior.title)))))
         else:
             known.setdefault(site.key, site)
-    sites = tuple(confirmed_sites) if confirmed_sites is not None else source_sites(inspection, known.values())
-    if confirmed_sites is None:
-        cover = " " + _words("\n".join(authoritative_cover_lines(inspection))) + " "
-        groups = [p for p in (*known_profiles, profile) if p.contract == profile.contract and _named_group(p)
-                  and " " + _words(p.title) + " " in cover]
-        memberships = {tuple(sorted(f.key for f in p.facilities)) for p in groups}
-        if len(memberships) == 1:
-            matched = groups[0].facilities
-            # A known group name supplies its already confirmed membership.
-            if not sites or {s.key for s in sites}.issubset({s.key for s in matched}):
-                sites = matched
+    sites = (tuple(confirmed_sites) if confirmed_sites is not None
+             else cover_sites(inspection, profile.contract, known.values(), (*known_profiles, profile)))
     target = {site.key for site in profile.facilities}
     source_keys = {s.key for s in sites}
     if sites and source_keys == target:
@@ -890,6 +994,10 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
         for identity, slot in automatic_workflows.items():
             # An explicit Word caption always outranks a visual suggestion.
             named_pages.setdefault(identity, slot)
+    if analysis.site_relation in ("same", "subset"):
+        # A hand-made report often prints each title inside its picture instead.
+        from app.monthly_report_workflow_picture_reader import printed_pages
+        named_pages.update(printed_pages(source_path, inspection, titles, named_pages))
 
     def picture_slot(section, item):
         if item.id in named_pages:

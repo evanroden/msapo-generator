@@ -216,7 +216,8 @@ def _word_can_open_every_report(monkeypatch):
                          (monthly_report_native_layout, "_build_verified_native_docx")):
         monkeypatch.setattr(module, name, kept(getattr(module, name)))
     yield
-    broken = {rule for raw, own in built.items() for rule in word_file_rules.of_file(raw) - own}
+    # A test may end while a report it asked for is still being built in the background.
+    broken = {rule for raw, own in tuple(built.items()) for rule in word_file_rules.of_file(raw) - own}
     assert not broken, "Word may refuse a report file from this test: " + "; ".join(sorted(broken))
 
 

@@ -341,9 +341,29 @@ def action_evidence(source: ReportSource):
 def _native_site_evidence(source, profile, *, tables=()):
     """Return primary identity, empty for conflict, None for no evidence.
 
+    Do not choose a site if the file's own names conflict, even on a one-site report.
+    """
+    evidence = _native_sites(source, profile, tables)
+    if evidence is None:
+        return None
+    if len(evidence) != 1 or next(iter(evidence))[0] == "ambiguous":
+        return ""
+    return next(iter(evidence.values()))
+
+
+def named_report_sites(source, profile, *, tables=()):
+    """Keys of the report's sites that the file's own labels name; none when they name any other place."""
+    evidence = _native_sites(source, profile, tables) or {}
+    if any(kind != "site" for kind, _ in evidence):
+        return ()
+    return tuple(site.key for site in profile.facilities if ("site", site.key) in evidence)
+
+
+def _native_sites(source, profile, tables):
+    """{(kind, identity): name as written}; None without evidence, empty when a row has no site.
+
     A site's name in comparison prose or in a filename never sets scope.
-    Native labels and a bounded, standalone document masthead can. Do not
-    choose a site if those sources conflict, even on a one-site report.
+    Native labels and a bounded, standalone document masthead can.
     """
     from itertools import islice
     from app.monthly_report_vendor_passages import passage_notice
@@ -384,7 +404,7 @@ def _native_site_evidence(source, profile, *, tables=()):
             col, = indexes
             for row in table.rows:
                 if col >= len(row) or not row[col].strip():
-                    return ""
+                    return {}
                 record(row[col])
 
     for number, text in enumerate(source.page_texts, 1):
@@ -423,11 +443,7 @@ def _native_site_evidence(source, profile, *, tables=()):
             qualified = re.fullmatch(r"([^/|]+?)\s*[/|]\s*([^/|]+)", line)
             if qualified and norm(qualified[1]) == contract:
                 record(qualified[2], canonical=True)
-    if not evidence:
-        return None
-    if len(evidence) != 1 or next(iter(evidence))[0] == "ambiguous":
-        return ""
-    return next(iter(evidence.values()))
+    return evidence or None
 
 
 _WATER_ANALYTES = tuple(re.compile(r"\b" + term + r"\b") for term in (
@@ -1167,12 +1183,14 @@ def _same_source_bytes(path, raw):
 
 
 def ingest(profile: ReportProfile, filename: str, raw: bytes | StagedUpload, *,
-           max_new_text: int | None = None,
+           max_new_text: int | None = None, added: bool = False,
            _digests: ContentDigests | None = None) -> tuple[SourceContent, tuple[tuple[str, bytes], ...]]:
     """Verified input, one profile-scoped in-flight parse, atomic derived results.
 
     Caller enforces aggregate count/byte/text budgets; a streamed upload passes
     max_new_text so an over-budget extract is rejected before publication.
+    added says that a person adds the file now: a scan whose pages once ran out
+    of time is then read again. Opening a saved report keeps its stored reading.
     _digests is operation-owned: the exact immutable bytes object is retained
     until the caller's batch/recovery action ends; callers cannot supply a
     filename or unverified digest as authentication.
@@ -1203,7 +1221,7 @@ def ingest(profile: ReportProfile, filename: str, raw: bytes | StagedUpload, *,
     try:
         with _parse_lock(lock):
             result = _ingest_locked(profile, filename, raw, digest, suffix,
-                                    staged=staged, size=size, max_new_text=max_new_text)
+                                    staged=staged, size=size, max_new_text=max_new_text, added=added)
         parse_manifest.qa_stage("ingest", started, "complete")
         return result
     finally:
@@ -1277,7 +1295,7 @@ def _parse_lock(directory: Path):
 
 def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpload | None,
                    digest: str, suffix: str, *, staged: StagedUpload | None, size: int,
-                   max_new_text: int | None) -> tuple[SourceContent, tuple[tuple[str, bytes], ...]]:
+                   max_new_text: int | None, added: bool = False) -> tuple[SourceContent, tuple[tuple[str, bytes], ...]]:
     from app.monthly_report_content_policy import suggested_pages
     limit = file_size_limit(suffix)
     # A PDF parser can read the request-owned stage directly. Bind that file to
@@ -1299,7 +1317,7 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
         policies = {"client_page_policy": 1, "native_action_policy": 1, "vendor_passage_policy": 8,
             "native_header_policy": 1, "job_summary_policy": 2,
             **({"docx_inventory_policy": 1} if suffix == ".docx" else {}),
-            **({"pdf_scan_policy": 1, "pdf_reader_policy": 1} if suffix == ".pdf" else {}),
+            **({"pdf_scan_policy": 1, "pdf_reader_policy": 1, "local_ocr_policy": 1} if suffix == ".pdf" else {}),
             **({"jpeg_frame_policy": 1} if suffix in (".jpg", ".jpeg") else {}),
             **({"xlsx_currency_policy": 1, "xlsx_provenance_policy": 2,
                 "xlsx_row_coordinates_policy": 1} if suffix == ".xlsx" else {}),
@@ -1337,9 +1355,14 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
             old_xlsx_missing = (suffix == ".xlsx" and content is not None
                                 and data.get("xlsx_provenance_policy") == 1
                                 and any(table.missing_formula_cache_count for table in content.tables))
+            # Scanned pages used to run out of time on a shared processor. Such a
+            # file is read once more when it is added again; other PDFs stay warm.
+            old_scan_unread = (added and suffix == ".pdf" and content is not None
+                               and data.get("local_ocr_policy") != 1
+                               and pdf_reader.ran_out_of_time(content.source.notices))
             # Keep signed-Unicode migration independent of the delimiter policy.
             if (content is not None and not old_csv_one_column and not old_csv_headerless
-                    and not old_xlsx_missing
+                    and not old_xlsx_missing and not old_scan_unread
                     and (not unicode_csv or data.get("csv_unicode_policy") == 1)
                     and (suffix not in (".jpg", ".jpeg") or data.get("jpeg_frame_policy") == 1)
                     and (suffix != ".docx" or data.get("docx_inventory_policy") == 1)
@@ -1709,8 +1732,21 @@ def _retry_email_attachments(raw, source):
     return attachments
 
 
+def _read_again(profile, known, raw, digests) -> SourceContent | None:
+    """A report's own scan with the pages that ran out of time at first, or None when it stays as it is."""
+    from app.monthly_report_read_again import with_read_pages
+    if not pdf_reader.ran_out_of_time(known.source.notices):
+        return None
+    try:
+        fresh, _ = ingest(profile, known.source.filename, raw, added=True, _digests=digests)
+    except (ValueError, OSError, LookupError, RuntimeError, fitz.mupdf.FzErrorBase):
+        return None
+    return with_read_pages(known, fresh, profile)
+
+
 def ingest_batch(profile: ReportProfile, files: tuple[tuple[str, bytes], ...], existing: tuple[SourceContent, ...] = (),
-                 *, on_checkpoint=None) -> tuple[tuple[SourceContent, ...], tuple[str, ...]]:
+                 *, on_checkpoint=None, readable=frozenset()) -> tuple[tuple[SourceContent, ...], tuple[str, ...]]:
+    """Read files and add them to the existing ones. A scan among the `readable` ids may get the text it still misses."""
     # One action-private digest tier, retaining immutable bytes under a fixed
     # 64-MiB budget; not a shared Streamlit/global mutable extraction object.
     digests = ContentDigests()
@@ -1774,9 +1810,20 @@ def ingest_batch(profile: ReportProfile, files: tuple[tuple[str, bytes], ...], e
                 sizes += size - counted_sizes.get(digest, 0)
                 counted_sizes[digest] = size
             else:
+                again = _read_again(profile, sources[digest], raw, digests) if existing_source.id in readable else None
+                grown = [len(new) - len(old) for old, new in zip(
+                    existing_source.page_texts, again.source.page_texts) if new != old] if again is not None else []
+                if grown and text_size + sum(grown) <= MAX_REPORT_TEXT:
+                    sources[digest] = again
+                    text_size += sum(grown)
+                    messages.append(f"Read again: {label}. " + (
+                        "1 page that could not be read before now has its text." if len(grown) == 1 else
+                        f"{len(grown)} pages that could not be read before now have their text."))
+                    if on_checkpoint is not None:
+                        on_checkpoint(tuple(sources.values()))
                 # Rechecking a parent's already known children is routine and
                 # must not create a duplicate warning for every attachment.
-                if not rechecking:
+                elif not rechecking:
                     messages.append(f"Duplicate skipped: {label}")
             if (existing_source.suffix in ('.eml', '.msg')
                     and (depth == 0 or (rechecking and depth == 1))):
@@ -1808,9 +1855,9 @@ def ingest_batch(profile: ReportProfile, files: tuple[tuple[str, bytes], ...], e
         try:
             if isinstance(raw, StagedUpload):
                 content, attachments = ingest(profile, filename, raw, max_new_text=MAX_REPORT_TEXT - text_size,
-                                              _digests=digests)
+                                              added=True, _digests=digests)
             else:
-                content, attachments = ingest(profile, filename, raw, _digests=digests)
+                content, attachments = ingest(profile, filename, raw, added=True, _digests=digests)
             added = sum(map(len, content.source.page_texts))
             if text_size + added > MAX_REPORT_TEXT:
                 raise ValueError(f"Total extracted text exceeds {MAX_REPORT_TEXT:,} characters. Remove unused sources or split the report.")

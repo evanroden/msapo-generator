@@ -14,7 +14,8 @@ from app.monthly_report_asset_instances import new_asset_instance, source_page_i
 from app.monthly_report_asset_review import approve_all_assets, pending_asset_indexes
 from app.monthly_report_content_policy import page_fingerprint
 from app.monthly_report_docx import generate_report
-from app.monthly_report_model import AssetInstance, ResolvedBlock
+from app.monthly_report_model import AssetInstance, ReportSource, ResolvedBlock
+from app.monthly_report_page_controls import certificates_last
 from app.monthly_report_section_uploads import prepare_section_pages
 from app.monthly_report_source_scope import correct_scope
 from app.monthly_report_setup import merge_blocks
@@ -136,6 +137,86 @@ def test_inserting_a_page_keeps_legacy_occurrence_matching_stable():
     assert _pages(merged) == (("packet", 1), ("packet", 2), ("certificate", 1), None)
 
 
+REPORT = ReportSource("packet", "Synthetic water service.pdf", "a" * 64, ".pdf", page_texts=("Water Treatment\nFacility: Synthetic North",))
+CERTIFICATE = ReportSource("certificate", "Synthetic lab result.pdf", "b" * 64, ".pdf",
+                           page_texts=("Synthetic Laboratory\nCertificate of Analysis\nChlorides within range",))
+
+
+@pytest.mark.parametrize("existing,added,expected", [
+    # Both files were chosen together; the certificate came first.
+    ((), (("certificate", 1), ("certificate", 2), ("packet", 1), ("packet", 2)),
+     (("packet", 1), ("packet", 2), ("certificate", 1), ("certificate", 2))),
+    # The service report follows later, or gets another page later.
+    ((("certificate", 1),), (("packet", 1), ("packet", 2)), (("packet", 1), ("packet", 2), ("certificate", 1))),
+    ((("packet", 1), ("certificate", 1)), (("second packet", 1),),
+     (("packet", 1), ("second packet", 1), ("certificate", 1))),
+    ((("packet", 1), ("packet", 2)), (("certificate", 1),), (("packet", 1), ("packet", 2), ("certificate", 1))),
+    # A report that already has its certificate first keeps it there.
+    ((("certificate", 1), ("packet", 1)), (("packet", 2),), (("certificate", 1), ("packet", 1), ("packet", 2))),
+])
+def test_added_pages_come_before_a_separate_certificate(existing, added, expected):
+    before = _block(existing) if existing else None
+    merged = merge_blocks(before, _block(added))
+    block = certificates_last(before, merged, (REPORT, CERTIFICATE))
+    assert _pages(block) == expected
+    assert block.asset_captions == tuple(f"{source} page {number}" for source, number in expected)
+    assert not pending_asset_indexes(block) and block.manual_page_order == ()
+    assert certificates_last(block, block, (REPORT, CERTIFICATE)) is block
+
+
+def test_an_order_a_person_chose_and_other_sections_stay():
+    chosen = replace(_block((("certificate", 1), ("packet", 1))), manual_page_order=(("certificate", 1), ("packet", 1)))
+    before = _block((("certificate", 1),))
+    assert certificates_last(before, chosen, (REPORT, CERTIFICATE)) is chosen
+    descending = _block((("certificate", 1), ("packet", 3), ("packet", 1)))
+    assert certificates_last(before, descending, (REPORT, CERTIFICATE)) is descending
+    vendor = _block((("certificate", 1), ("packet", 1)), key="vendor_reports")
+    assert certificates_last(None, vendor, (REPORT, CERTIFICATE)) is vendor
+
+
+@pytest.mark.parametrize("filename,first_page,certificate", [
+    ("2026-11 Synthetic certificate.pdf", "", True),
+    ("synthetic_COA_november.pdf", "", True),
+    ("lab.pdf", "Synthetic Laboratory\nCERTIFICATE OF ANALYSIS #2026-123", True),
+    ("lab.pdf", "Water Analysis Certificate", True),
+    ("service.pdf", "Synthetic Water Services\nApplicator Certificate No. 1234\nService report", False),
+    ("service.pdf", "Service report\nApplicator certificate:\nSynthetic Technician", False),
+    ("service.pdf", "Service report\n1\n2\n3\n4\n5\n6\nCertificate of Analysis attached", False),
+    ("coal-storage.pdf", "Certified water technologist", False),
+])
+def test_what_counts_as_a_certificate(filename, first_page, certificate):
+    before = _block((("certificate", 1),))
+    merged = merge_blocks(before, _block((("packet", 1),)))
+    source = replace(CERTIFICATE, filename=filename, page_texts=(first_page,))
+    assert (_pages(certificates_last(before, merged, (REPORT, source)))[-1] == ("certificate", 1)) is certificate
+
+
+def test_two_water_files_chosen_together_print_the_certificate_last(monkeypatch, tmp_path):
+    import streamlit as st
+    from app.monthly_report_editor import _signature
+    from test_monthly_report_qa_ui import visit
+
+    app = visit(monkeypatch, tmp_path)
+    next(button for button in app.button if button.label == "Load known-value report").click().run()
+    prefix = "report_guided_" + _signature((fixture.CONTRACT, fixture.profile().key, fixture.PERIOD.key))
+    streams = []
+    for name, pages in (("a-certificate.pdf", (("Certificate of analysis: chloride 175 mg/L",),)),
+                        ("service.pdf", (("Conductivity: 900 uS/cm",), ("Chlorides: 175 mg/L",)))):
+        stream = BytesIO(_water_pdf(*pages, site=fixture.profile().facilities[0].title, month=fixture.PERIOD.key))
+        stream.name = name
+        streams.append(stream)
+    native = st.file_uploader
+    monkeypatch.setattr(st, "file_uploader", lambda label, *args, **kwargs: (
+        streams if label == "Water-treatment files" else None) or native(label, *args, **kwargs))
+    app.run()
+    assert not app.exception
+    draft = app.session_state[prefix + "_draft"]
+    names = {source.id: source.filename for source in draft.sources}
+    block = next(block for block in draft.blocks if block.key == "water_reports")
+    assert [(names[source], number) for source, number in _pages(block)] == [
+        ("service.pdf", 1), ("service.pdf", 2), ("a-certificate.pdf", 1)]
+
+
 def test_replacement_with_changed_bytes_does_not_inherit_old_page_review():
     old = _block((("packet", 1), ("certificate", 1)))
     changed = _block((("packet", 1),))
@@ -207,12 +288,12 @@ SITE, OTHER_SITE = "Demonstration North Facility", "Demonstration South Facility
 SIGNED = "Signed by: Synthetic Reviewer"
 
 
-def _water_pdf(*pages, site=SITE, photo_on=0):
+def _water_pdf(*pages, site=SITE, photo_on=0, month="2026-11"):
     """A dated Water file. Each page lists its own lines; one may hold a photo."""
     with fitz.open() as pdf:
         for number, lines in enumerate(pages, 1):
             page = pdf.new_page()
-            for i, text in enumerate(("Water Treatment", f"Facility: {site}", "Service date: 2026-11-12", *lines)):
+            for i, text in enumerate(("Water Treatment", f"Facility: {site}", f"Service date: {month}-12", *lines)):
                 page.insert_text((45, 60 + 17 * i), text, fontsize=11)
             if number == photo_on:
                 with fitz.open() as picture:

@@ -8,6 +8,7 @@ from datetime import date
 
 from app.monthly_report_section_uploads import SECTION_UPLOADS
 from app.monthly_report_source_details import source_date, source_month
+from app.monthly_report_source_scope import sites_text
 
 
 @dataclass(frozen=True)
@@ -25,7 +26,7 @@ def source_card_evidence(source, status, draft):
     when = source_date(source.service_date)
     site = source.facility.strip() if source.facility else ""
     if not site:
-        site = "Recorded multi-site/contract scope" if source.scope_review else "Not established"
+        site = sites_text(source, draft.profile) if source.scope_review else "Not established"
     titles = {spec.key: section.title
               for section in draft.sections for spec in section.blocks}
     destinations = tuple(dict.fromkeys(

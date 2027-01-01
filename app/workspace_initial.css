@@ -67,19 +67,46 @@
     min-width:0;background:var(--enfra-workspace-surface,var(--background-color,#fff));
 }
 /* Keep Back, page picker and Next on one row while giving the picker enough
-   width so long section labels do not clip at 200% zoom or on desktop. */
+   width so long section labels do not clip at 200% zoom or on desktop:
+   26rem holds "13 of 13 · Maintenance Schedule / In-House Maintenance". */
 .st-key-epc_workspace_monthly [class*="st-key-monthly_page_navigation_"] > [class*="_editor_page_select_"] {
-  width:min(360px,calc(var(--epc-editor-width,100vw) - 172px),calc(100vw - 172px)) !important; min-width:0; flex:0 1 auto;
+  width:min(26rem,calc(var(--epc-editor-width,100vw) - 8.75rem),calc(100vw - 10.75rem)) !important; min-width:0; flex:0 1 auto;
 }
+/* The bar spans both columns, so the editor's column does not limit it. */
+.st-key-epc_workspace_monthly[data-epc-mode="wide"] [class*="st-key-monthly_page_navigation_"] > [class*="_editor_page_select_"] {
+  width:26rem !important;
+}
+.st-key-epc_workspace_monthly [class*="st-key-monthly_page_navigation_"] > [class*="_editor_page_select_"] input {text-overflow:ellipsis;}
 /* Owner decision 2026-12-29: on phones the page picker takes its own
    full row under Back/Next so its long section label is not truncated
    by the buttons sharing the row. */
 @media (max-width: 560px) {
-  .st-key-epc_workspace_monthly [class*="st-key-monthly_page_navigation_"] {flex-wrap:wrap;}
+  .st-key-epc_workspace_monthly [data-testid="stLayoutWrapper"]:has(> .st-key-monthly_page_navigation_top) {width:100% !important;}
+  .st-key-epc_workspace_monthly [class*="st-key-monthly_page_navigation_"] {flex-wrap:wrap; width:100% !important;}
   .st-key-epc_workspace_monthly [class*="st-key-monthly_page_navigation_"] > [class*="_editor_page_select_"] {
     flex-basis:100%; order:3; width:100% !important;
   }
 }
+/* The same where an open sidebar, zoom or a fold leaves the form narrower
+   than the whole row. The space beside the bar lets clicks through. */
+@media (width > 560px) {
+  .st-key-epc_workspace_monthly:not([data-epc-mode="wide"]) [data-testid="stLayoutWrapper"]:has(> .st-key-monthly_page_navigation_top) {
+    container-type:inline-size; width:min(100%,var(--epc-editor-width,100%)) !important; pointer-events:none;
+  }
+  .st-key-epc_workspace_monthly .st-key-monthly_page_navigation_top {pointer-events:auto;}
+  @container (width < 34.75rem) {
+    .st-key-epc_workspace_monthly .st-key-monthly_page_navigation_top {flex-wrap:wrap; width:100% !important;}
+    .st-key-epc_workspace_monthly .st-key-monthly_page_navigation_top > [class*="_editor_page_select_"] {
+      flex-basis:100%; order:3; width:100% !important;
+    }
+  }
+}
+/* Purchase and Expense page names are shorter: they only need their own row on a phone. */
+@media (max-width: 440px) {
+  [class*="st-key-form_page_navigation_"] {flex-wrap:wrap;}
+  [class*="st-key-form_page_navigation_"] > [class*="st-key-form_page_select_"] {flex-basis:100%; order:3; width:100% !important;}
+}
+[class*="st-key-form_page_select_"] input {text-overflow:ellipsis;}
 /* Expense receipt and packet previews must fit before the adapter measures
    and in the resize frame that still carries the old wide mode. Otherwise
    the 320px wide editor track leaves the preview just a few pixels. Below

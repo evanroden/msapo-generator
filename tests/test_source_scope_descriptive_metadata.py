@@ -1,9 +1,10 @@
-"""R7-5: a vendor/job correction retains only its existing site decision.
+"""R7-5: an edit of a file's descriptive details retains only its existing site decision.
 
 The fixtures are real synthetic source bytes. AppTest exercises the Python
 metadata edit path; it does not establish native browser event delivery.
 """
 from base64 import urlsafe_b64encode
+from concurrent.futures import Future
 from dataclasses import asdict, replace
 from hashlib import sha256
 from io import BytesIO
@@ -18,9 +19,9 @@ from app import monthly_report_library as library
 from app.monthly_report_checks import preflight
 from app.monthly_report_docx import assemble_docx
 from app.monthly_report_model import (
-    BlockSpec, Facility, ReportDraft, ReportPeriod, ReportProfile, ResolvedBlock, SectionSpec,
+    BlockSpec, EvidenceFact, Facility, ReportDraft, ReportPeriod, ReportProfile, ResolvedBlock, SectionSpec,
 )
-from app.monthly_report_source_scope import correct_scope, reviewed_scope, source_review
+from app.monthly_report_source_scope import correct_scope, preserve_descriptive_scope, reviewed_scope, source_review
 from app.monthly_report_sources import ingest, source_bytes, source_reference
 
 PERIOD = ReportPeriod(2026, 10)
@@ -29,12 +30,14 @@ PROFILE = ReportProfile("Synthetic scope contract", "scope-west", "Synthetic Wes
 TEXT = "Tested fan EF-31. The return visit remains pending."
 
 
-def legacy_site_record(source):
-    # The version-one on-disk format intentionally uses the historical full
-    # metadata revision. Do not reinterpret a saved v1 hash as a v2 approval.
+def legacy_site_record(source, version=1):
+    # The older on-disk formats intentionally use their own, wider revision of
+    # the file's metadata. Do not reinterpret a saved hash as a newer approval.
     raw = replace(source, scope_review="", selected_pages=(), captions=(),
                   client_page_reviews=(), client_page_exclusions=())
-    record = {"version": 1, "source": source.id, "sha256": source.sha256,
+    if version == 2:
+        raw = replace(raw, vendor="", work_order="")
+    record = {"version": version, "source": source.id, "sha256": source.sha256,
               "revision": raw.fingerprint, "contract": PROFILE.contract,
               "kind": "sites", "facilities": ["west"]}
     encoded = urlsafe_b64encode(json.dumps(record, sort_keys=True, separators=(",", ":")).encode()).decode()
@@ -54,7 +57,7 @@ def fixture(monkeypatch, tmp_path, *, pdf=False, legacy=False):
     source = replace(content.source, service_date="2026-10-08", classification="Vendor service",
                      vendor="Synthetic Original Vendor", work_order="SYN-031",
                      captions=((1, "Synthetic fan inspection"),))
-    source = legacy_site_record(source) if legacy else correct_scope(source, PROFILE, ("west",))
+    source = legacy_site_record(source, int(legacy)) if legacy else correct_scope(source, PROFILE, ("west",))
     return replace(content, source=source), raw
 
 
@@ -70,13 +73,19 @@ def site_blocks(draft):
     return [check for check in preflight(draft) if check.code == "source_facility" and check.blocking]
 
 
-@pytest.mark.parametrize("field,value", [("vendor", "Synthetic Corrected Vendor"), ("work_order", "SYN-032")])
+@pytest.mark.parametrize("field,value", [
+    ("vendor", "Synthetic Corrected Vendor"), ("work_order", "SYN-032"), ("classification", "Water treatment"),
+    ("tags", ("EF-31",)), ("notices", ("A synthetic note of the tool.",)),
+    ("facts", (EvidenceFact("fact-synthetic", "", 1, "action", "Tested fan EF-31.", "Tested fan EF-31."),)),
+])
 def test_descriptive_edit_retains_scope_through_preflight_saved_report_and_word(monkeypatch, tmp_path, field, value):
     content, raw = fixture(monkeypatch, tmp_path)
     original = content.source
     assert reviewed_scope(original, PROFILE) is not None
+    if field == "facts":
+        value = tuple(replace(fact, source_id=original.id) for fact in value)
     edited = replace(original, **{field: value})
-    assert reviewed_scope(edited, PROFILE) is not None, "Vendor/job alone must not revoke a confirmed site."
+    assert reviewed_scope(edited, PROFILE) is not None, "A description alone must not revoke a confirmed site."
     draft = draft_for(edited)
     assert not site_blocks(draft)
     library.save_profile(PROFILE, expected_revision=0, actor="Synthetic Reviewer", confirmed=True)
@@ -102,6 +111,87 @@ def test_descriptive_exemption_does_not_cover_scope_content_or_other_source(monk
     assert site_blocks(draft_for(edited))
     with pytest.raises(ValueError, match="site scope|outside this report's selected sites"):
         assemble_docx(draft_for(edited), acknowledged_fingerprint=draft_for(edited).fingerprint)
+
+
+def fact(source, site, number=1):
+    return EvidenceFact(f"fact-{number}", source.id, 1, "action", f"Synthetic fact {number}.", TEXT, facility=site)
+
+
+@pytest.mark.parametrize("legacy", [False, 1, 2])
+def test_a_fact_of_another_site_asks_for_the_sites_once(monkeypatch, tmp_path, legacy):
+    content, _ = fixture(monkeypatch, tmp_path, legacy=legacy)
+    source = content.source
+
+    def accept(source, *facts):
+        return preserve_descriptive_scope(source, replace(source, facts=(*source.facts, *facts)), PROFILE)
+
+    same = accept(source, fact(source, ""), fact(source, "synthetic west", 2))
+    assert reviewed_scope(same, PROFILE), "Facts of the recorded site leave its decision alone."
+    other = accept(same, fact(source, "Synthetic East", 3))
+    assert reviewed_scope(other, PROFILE) is None and site_blocks(draft_for(other))
+    answered = correct_scope(other, PROFILE, ("west",))
+    assert reviewed_scope(answered, PROFILE), "The answer stands although the fact still names the other site."
+    assert reviewed_scope(accept(answered, fact(source, "Synthetic East", 4)), PROFILE)
+    assert reviewed_scope(accept(answered, fact(source, "Synthetic South", 5)), PROFILE) is None
+
+
+WRITING = '''
+import streamlit as st
+from app.monthly_report_ai_ui import render_drafting
+from app.monthly_report_ui import _field
+draft = st.session_state["draft"]
+st.session_state["draft"], _ = render_drafting(draft, {block.key: block for block in draft.blocks},
+    "writing", _field, allowed_keys={"activity_summary"})
+'''
+ADVICE = "Keep the documented fan EF-31 inspection sequence."
+
+
+def writing_app(draft, content):
+    app = AppTest.from_string(WRITING, default_timeout=30)
+    app.session_state["draft"] = draft
+    app.session_state["writing_evidence"] = (content,)
+    app.run()
+    assert not app.exception
+    return app
+
+
+@pytest.mark.parametrize("legacy", [False, 1, 2])
+def test_accepting_facts_keeps_the_chosen_site_and_next_month_reuses_them(monkeypatch, tmp_path, legacy):
+    """#1798: the site asked again after "Use these facts", and nothing accepted was ever reused."""
+    from app import monthly_report_ai as ai, monthly_report_ai_ui as ui
+    from app.monthly_report_ai_replay import replay_reviewed_facts
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    library.save_profile(PROFILE, expected_revision=0, actor="Synthetic Reviewer", confirmed=True)
+    fresh, _ = ingest(PROFILE, "synthetic-advice.txt", ADVICE.encode())
+    fresh = replace(fresh.source, classification="Vendor service", selected_pages=(1,))
+    source = legacy_site_record(fresh, legacy) if legacy else correct_scope(fresh, PROFILE, ("west",))
+    content = replace(ingest(PROFILE, "synthetic-advice.txt", ADVICE.encode())[0], source=source)
+
+    def reader(prepare, read):
+        prepare()
+        answer = Future()
+        answer.set_result({"facts": [{"page": 1, "kind": "recommendation", "text": ADVICE, "quote": ADVICE,
+                                      "facility": "Synthetic West"}]})
+        return answer
+
+    monkeypatch.setattr(ai, "reserve_call", lambda *args: None)
+    monkeypatch.setattr(ui, "start_receipt", reader)
+    app = writing_app(replace(draft_for(source), blocks=()), content)
+    next(b for b in app.button if b.label == "Find work, findings and follow-ups").click().run()
+    next(b for b in app.button if b.label == "Use these facts").click().run()
+    assert not app.exception
+    accepted = app.session_state["writing_evidence"][0].source
+    assert [item.text for item in accepted.facts] == [ADVICE]
+    assert reviewed_scope(accepted, PROFILE) and source_review(accepted)["facilities"] == ["west"]
+    assert not site_blocks(draft_for(accepted))
+
+    library.save_snapshot(replace(draft_for(accepted), blocks=()), expected_revision=0, entered_editor="Synthetic Reviewer")
+    again = correct_scope(fresh, PROFILE, ("west",))
+    november = replace(draft_for(again), period=ReportPeriod(2026, 11), blocks=())
+    assert [item.text for item in replay_reviewed_facts(november, again).reusable] == [ADVICE]
+    app = writing_app(november, replace(content, source=again))
+    reused = app.session_state["writing_evidence"][0].source
+    assert [item.text for item in reused.facts] == [ADVICE] and reviewed_scope(reused, PROFILE)
 
 
 def test_caption_and_source_site_decisions_remain_distinct_from_page_acceptance(monkeypatch, tmp_path):
@@ -149,17 +239,20 @@ def metadata_app(content, route):
     return app
 
 
-@pytest.mark.parametrize("route", ["general", "page"])
-@pytest.mark.parametrize("field,label,value", [
-    ("vendor", "Vendor", "Synthetic Corrected Vendor"),
-    ("work_order", "Job / work-order number", "SYN-032"),
+@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("route, field,label,value", [
+    *[(route, *edit) for route in ("general", "page") for edit in (
+        ("vendor", "Vendor", "Synthetic Corrected Vendor"),
+        ("work_order", "Job / work-order number", "SYN-032"))],
+    ("general", "classification", "Classification", "Water treatment"),
 ])
-def test_legacy_site_receipt_migrates_only_on_actual_descriptive_edit(monkeypatch, tmp_path, route, field, label, value):
-    content, raw = fixture(monkeypatch, tmp_path, pdf=True, legacy=True)
+def test_legacy_site_receipt_migrates_only_on_actual_descriptive_edit(
+        monkeypatch, tmp_path, version, route, field, label, value):
+    content, raw = fixture(monkeypatch, tmp_path, pdf=True, legacy=version)
     original = content.source
     app = metadata_app(content, route)
     assert app.session_state["result"] == original, "Opening metadata must not write a new scope receipt."
-    next(w for w in app.text_input if w.label == label).set_value(value).run()
+    next(w for w in (*app.text_input, *app.selectbox) if w.label == label).set_value(value).run()
     assert not app.exception
     edited = app.session_state["result"]
     assert getattr(edited, field) == value

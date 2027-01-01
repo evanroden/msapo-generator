@@ -265,7 +265,7 @@ def _orders(draft, value, source):
     if value.get("maintenance_projection"):
         yield [*_split(draft, value, groups, word), *omitted]
     if value.get("grid_receipt"):
-        yield [*_grid(draft, value, groups), *omitted]
+        yield [*_grid(draft, value, groups, word), *omitted]
 
 
 def _place(number, origin, word, header=0):
@@ -333,7 +333,7 @@ def _split(draft, value, groups, word):
                          "Reviewed row in the section's list.")
 
 
-def _grid(draft, value, groups):
+def _grid(draft, value, groups, word):
     """Work orders shown as numbers in the month-by-month grids."""
     from app import monthly_report_work_order_review_flow as flow
     from app.monthly_report_rolling_workflow import validate_receipt
@@ -359,7 +359,7 @@ def _grid(draft, value, groups):
     if not grids:
         return
     for row in review.rows:
-        place = _place(number, row.origin, False)
+        place = _place(number, row.origin, word)
         if f"{reference}#{row.key}" in counted:
             yield _Claim(place, STANDS, "work_orders", grids, "Counted in the month-by-month work orders.")
         elif row.work_date and not {row.work_date[:7], row.completed_date[:7]} & set(months):

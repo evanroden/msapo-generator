@@ -97,8 +97,11 @@ def stage_upload(upload, limit: int, *, on_progress: Callable[[int], None] | Non
 
 
 def ingest_uploaded_selection(profile, uploads, existing=(), *, on_progress=None, on_checkpoint=None,
-                              expected_hashes=None):
+                              expected_hashes=None, readable=frozenset()):
     """Admit one source at a time; checkpoint each completed original.
+
+    readable: ids of existing files that may be read again. A scan among them
+    whose pages once ran out of time then gets their text.
 
     Return (contents, messages, file receipts). Receipts contain no file bytes.
     An email and each admitted direct attachment can checkpoint independently.
@@ -135,9 +138,9 @@ def ingest_uploaded_selection(profile, uploads, existing=(), *, on_progress=None
                 if expected_hashes is not None and staged.sha256 != expected_hashes[index]:
                     raise ValueError("The selected file changed while it was being read. Choose it again.")
                 before = {c.source.sha256 for c in contents}
-                checkpoint_options = {'on_checkpoint': on_checkpoint} if on_checkpoint is not None else {}
+                options = {name: value for name, value in (('on_checkpoint', on_checkpoint), ('readable', readable)) if value}
                 contents, new_messages = sources.ingest_batch(
-                    profile, ((filename, staged),), contents, **checkpoint_options)
+                    profile, ((filename, staged),), contents, **options)
                 for message in new_messages:
                     if message not in messages:
                         messages.append(message)
@@ -152,6 +155,8 @@ def ingest_uploaded_selection(profile, uploads, existing=(), *, on_progress=None
                     receipts.append((filename, "accepted", f"Accepted additional attachments from: {filename}."))
                 elif any(m.startswith(f"Saved source restored: {filename}.") for m in new_messages):
                     receipts.append((filename, "restored", f"Restored: {filename}. Existing source reviews are unchanged."))
+                elif read_again := next((m for m in new_messages if m.startswith("Read again: ")), None):
+                    receipts.append((filename, "restored", read_again))
                 elif any(m.startswith("Saved source restored: ") and " (attachment " in m for m in new_messages):
                     receipts.append((filename, "restored", f"Restored attachments from: {filename}. Existing source reviews are unchanged."))
                 else:
