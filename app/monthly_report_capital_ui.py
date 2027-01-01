@@ -9,12 +9,13 @@ import streamlit as st
 
 from app.monthly_report_asset_review import preserve_asset_reviews
 from app.monthly_report_capital_master import (
-    DETAIL_COLUMNS as DETAILS, MAIN_COLUMNS as MAIN, CapitalItem, approved_row,
+    DETAIL_COLUMNS as DETAILS, ROW_ID, CapitalItem, approved_row,
     capital_report_block, load_capital_master, save_capital_master, select_capital,
 )
 from app.monthly_report_content_policy import price_column, table_has_pricing
 from app.monthly_report_model import (
-    CAPITAL_DATE_TITLES, CAPITAL_SOURCE_TITLES, ColumnSpec, capital_titles, heading_name)
+    CAPITAL_DATE_TITLES, CAPITAL_KINDS, CAPITAL_SOURCE_TITLES, ColumnSpec,
+    capital_places, capital_titles, heading_name)
 from app.monthly_report_ui_text import literal
 
 
@@ -58,37 +59,72 @@ _NATIVE_ROLES = {
 }
 
 
-def _standard_order(titles):
-    """Where the facility, priority and recommendation stand, and which columns
-    show a date or a source; nothing when the table has any other column.
+_ASSET_TITLES = dict(CAPITAL_KINDS)["asset"]
+_KNOWN_TITLES = {heading_name(name): name for name in KNOWN}
+
+
+def _further_kind(title):
+    """What a column beyond facility/priority/recommendation holds.
 
     A date or source column may use a supported alias (Inspection date,
-    Source note) and a table may show several of one kind (Inspection date
-    beside Service date), each under its own heading. Dates are listed before
-    sources, as in the standard table; columns of one kind keep their order.
+    Source note) and a table may show several of one kind, each under its
+    own heading. Asset and the other named facts have one column each;
+    anything else (Condition, Remarks) is a further fact of that name.
     """
+    heading = heading_name(title)
+    if heading in CAPITAL_DATE_TITLES:
+        return "date"
+    if heading in CAPITAL_SOURCE_TITLES:
+        return "source"
+    if heading in _ASSET_TITLES:
+        return "asset"
+    return _KNOWN_TITLES.get(heading, "extra")
+
+
+def _design_problem(titles):
+    """Why a design's further columns cannot be approved as they stand."""
     names = [heading_name(title) for title in titles]
-    main = [name for name in names if name in ("facility", "priority", "recommendation")]
-    shown = [(place, title) for place, (title, name) in enumerate(zip(titles, names))
-             if name in (*CAPITAL_DATE_TITLES, *CAPITAL_SOURCE_TITLES)]
-    if (sorted(main) != ["facility", "priority", "recommendation"]
-            or len(main) + len(shown) != len(names)
-            or len({names[place] for place, _title in shown}) != len(shown)):
-        return []
-    shown.sort(key=lambda column: heading_name(column[1]) in CAPITAL_SOURCE_TITLES)
-    return [names.index(name) for name in ("facility", "priority", "recommendation")], shown
+    if len(set(names)) != len(names):
+        return ("Two capital columns share one heading; rename one before "
+                "approval so no fact is discarded.")
+    kinds = [_further_kind(title) for title in titles]
+    if any(kinds.count(kind) > 1 for kind in set(kinds)
+           if kind not in ("date", "source", "extra")):
+        return ("One capital fact is shown in two columns; review it in one "
+                "column before approval.")
+    return ""
 
 
-def _standard_row(order, row):
-    """Facility, priority, recommendation, then each shown date and source cell.
+def _design_order(titles):
+    """Where the facility, priority and recommendation stand in a design,
+    and its further columns; nothing when the first three cannot be told.
 
-    A row without a cell for any of them yet stays three wide.
+    The main columns are found exactly where the approved list puts them
+    (capital_places), so a design may name or order them in its own way
+    and show further columns such as Asset beside them (#270).
     """
-    places, shown = order
+    if not titles or _design_problem(titles):
+        return []
+    places = capital_places(titles)
+    if not all(kind in places for kind in ("facility", "priority", "recommendation")):
+        return []
+    main = [places[kind] for kind in ("facility", "priority", "recommendation")]
+    if len(set(main)) != 3:
+        return []
+    further = [(place, title) for place, title in enumerate(titles)
+               if place not in main]
+    return main, further
+
+
+def _design_row(order, row):
+    """Facility, priority, recommendation, then each further cell the row has.
+
+    A row without a cell for a further column yet does not claim one: a
+    legacy three-wide row stays three wide under a wider design.
+    """
+    places, further = order
     main = tuple(row[place] if place < len(row) else "" for place in places)
-    if not any(place < len(row) for place, _title in shown):
-        return main
-    return main + tuple(row[place] if place < len(row) else "" for place, _title in shown)
+    return main + tuple(row[place] for place, _title in further if place < len(row))
 
 
 def _reviewed_fields(old, shown, details):
@@ -96,7 +132,9 @@ def _reviewed_fields(old, shown, details):
     and sources they show, under the same names the approved list showed them:
     a plain Date or Source column shows the item's first fact of that kind, a
     longer heading only the fact of that same name, or one plainly called
-    Date or Source. Each fact is spoken for by one column only.
+    Date or Source. Each fact is spoken for by one column only. A further
+    column of a design (Condition, Remarks) speaks for the fact of its own
+    name; clearing its cell clears that fact.
     """
     earlier = dict(old.extra_fields) if old else {}
     kept = earlier if details is None else {
@@ -104,6 +142,20 @@ def _reviewed_fields(old, shown, details):
     cells, spoken = {}, set()
     for title, cell in shown:
         heading = heading_name(title)
+        if heading not in (*CAPITAL_DATE_TITLES, *CAPITAL_SOURCE_TITLES):
+            name = next((known for known in (*earlier, *kept)
+                         if heading_name(known) == heading),
+                        " ".join(title.split()))
+            # A fact still listed below the table was never moved into it,
+            # nor cleared, exactly as for a date or source below.
+            value = cell.strip() or next(
+                (known for field, known in (details or {}).items()
+                 if heading_name(field) == heading), "")
+            if value:
+                cells[name] = value
+            kept = {other: known for other, known in kept.items()
+                    if heading_name(other) != heading}
+            continue
         words = CAPITAL_DATE_TITLES if heading in CAPITAL_DATE_TITLES else CAPITAL_SOURCE_TITLES
         named = [name for name in earlier
                  if name not in spoken and heading_name(name) in words]
@@ -150,8 +202,29 @@ def _native_capital_items(draft, block, master, *, confirm_priority_changes=Fals
     if len(specs) != 1:
         raise ValueError("The imported capital column schema cannot be verified.")
     headings = tuple(column.title for column in specs[0].columns)
-    if _standard_order(headings) and not any(ref.startswith("docx:") for ref in block.references):
-        return None  # Existing manual and approved-table paths remain unchanged.
+    if not any(ref.startswith("docx:") for ref in block.references):
+        names = [heading_name(title) for title in headings]
+        standard = (sorted(name for name in names
+                           if name in ("facility", "priority", "recommendation"))
+                    == ["facility", "priority", "recommendation"]
+                    and all(name in ("facility", "priority", "recommendation",
+                                     *CAPITAL_DATE_TITLES, *CAPITAL_SOURCE_TITLES)
+                            for name in names)
+                    and len(set(names)) == len(names))
+        if standard:
+            return None  # Existing manual and approved-table paths remain unchanged.
+        if _design_order(headings):
+            # A design with further columns (Asset, Condition) re-approves
+            # the approved list it was taken from. Without that reference
+            # these rows are an unverified source table, however readable
+            # their headings are, and stay fail-closed.
+            if any(ref.startswith("capital-master:") for ref in block.references):
+                return None
+            raise ValueError(
+                "A capital table with further columns needs its approved-list "
+                "or verified DOCX source identity before approval.")
+        if problem := _design_problem(headings):
+            raise ValueError(problem)
     if (len(block.references) != 1 or
             not re.fullmatch(r"docx:[0-9a-f]{64}:[a-zA-Z0-9][\w.:-]{0,159}",
                              block.references[0])):
@@ -288,12 +361,20 @@ def reviewed_capital_items(draft, block, master, *, confirm_priority_changes=Fal
     if refs and refs != (master.reference,):
         raise ValueError("This report uses an earlier approved version. Use the current version explicitly before updating it.")
     titles = capital_titles(draft.sections)
-    order = _standard_order(titles)
-    shown_titles = tuple(title for _place, title in order[1])
-    rows = tuple(_standard_row(order, row) for row in block.rows)
-    if (any(len(row) > len(titles) for row in block.rows)
-            or table_has_pricing((*MAIN[:3], *shown_titles), rows)):
+    order = _design_order(titles)
+    if not order:
+        raise ValueError("The capital table needs facility, priority and "
+                         "recommendation columns before approval.")
+    original_rows = block.rows
+    rows = tuple(_design_row(order, row) for row in original_rows)
+    if (any(len(row) > len(titles) for row in original_rows)
+            or any(price_column(title) for title in titles)
+            or table_has_pricing(titles, original_rows)):
         raise ValueError("Review all capital columns and remove monetary content before approval.")
+    # Do not accidentally release contact metadata in public technical reports.
+    if any(re.search(r"\b(?:contact|phone|email|address)\b", title.casefold())
+           for title in titles):
+        raise ValueError("Private contact columns cannot enter approved capital defaults.")
     block = replace(block, rows=rows)
 
     detail_rows = {}
@@ -337,7 +418,7 @@ def reviewed_capital_items(draft, block, master, *, confirm_priority_changes=Fal
         # Every shown value counts, so equal recommendations of one facility
         # keep their own date and source after a reorder.
         exact = next((occ for occ in unused if occ.site_key == site.key and
-                      _standard_row(order, approved_row(
+                      _design_row(order, approved_row(
                           titles, occ.site_title, occ.item)[0])[:len(row)] == row), None)
         if exact is not None:
             sources[position] = exact
@@ -364,17 +445,40 @@ def reviewed_capital_items(draft, block, master, *, confirm_priority_changes=Fal
         has_details = old is not None and any(
             table.rows and table.columns == DETAILS for table in block.extra_tables)
         values = detail_rows.get((row[0], old.key), {}) if old else {}
+        # The further cells this row actually has, under their own headings.
+        shown = tuple((title, original_rows[position][place])
+                      for place, title in order[1]
+                      if place < len(original_rows[position]))
         extra = _reviewed_fields(
-            old, tuple(zip(shown_titles, row[3:])), values if has_details else None)
+            old, tuple((title, cell) for title, cell in shown
+                       if _further_kind(title) in ("date", "source", "extra")),
+            values if has_details else None)
         if old is not None and sorted(extra) == sorted(old.extra_fields):
             extra = old.extra_fields
+        named = {_further_kind(title): cell.strip() for title, cell in shown
+                 if _further_kind(title) not in ("date", "source", "extra")}
+
+        def known(kind, detail, before):
+            # A shown column speaks for its fact; a blank cell over a fact
+            # still listed below the table was never moved into it, nor
+            # cleared, exactly as for a date or source.
+            if kind in named:
+                return named[kind] or values.get(detail, "")
+            return values.get(detail, "" if has_details else before)
+
+        capital_id = named.get("Capital ID", "")
+        if capital_id and old is not None and capital_id != old.key:
+            raise ValueError("Capital identity cannot be edited in the table.")
+        if capital_id and not ROW_ID.fullmatch(capital_id):
+            raise ValueError("The Capital ID column needs one stable row identity.")
         candidate = CapitalItem(
-            key=old.key if old else _new_key(site.key, tuple(row), position),
+            key=old.key if old else capital_id or _new_key(site.key, tuple(row), position),
             priority=priority, recommendation=recommendation,
-            asset=values.get("Asset", "" if has_details else old.asset if old else ""),
-            status=values.get("Recorded status", "" if has_details else old.status if old else ""),
-            status_period=values.get("Status recorded month", "" if has_details else old.status_period if old else ""),
-            target_date=values.get("Target date", "" if has_details else old.target_date if old else ""),
+            asset=known("asset", "Asset", old.asset if old else ""),
+            status=known("Recorded status", "Recorded status", old.status if old else ""),
+            status_period=known("Status recorded month", "Status recorded month",
+                                old.status_period if old else ""),
+            target_date=known("Target date", "Target date", old.target_date if old else ""),
             site_keys=old.site_keys if old else (site.key,),
             override_of=old.override_of if old else "",
             extra_fields=extra,

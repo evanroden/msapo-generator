@@ -176,7 +176,13 @@ def render_navigation(draft, prefix: str, page: str, *, where: str) -> None:
     keys = work_pages(draft)
     previous, following = neighbours(draft, page)
     select_key = prefix + "_editor_page_select_" + where
-    st.session_state[select_key] = page
+    # A requested page is applied only after this page's edits are saved
+    # (see finish), so this render still belongs to the old page. The
+    # picker keeps naming the chosen page meanwhile: resetting it to the
+    # old page showed the old name again for a moment while saving
+    # (#1529). A retired request (failed save) names the open page again.
+    requested = st.session_state.get(_request_key(prefix))
+    st.session_state[select_key] = requested if requested in keys else page
     with st.container(key="monthly_page_navigation_" + where, horizontal=True, width="content",
                       vertical_alignment="center"):
         st.button("Back", key=prefix + "_editor_page_back_" + where, disabled=previous is None,

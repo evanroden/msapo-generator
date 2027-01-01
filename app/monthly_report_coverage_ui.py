@@ -31,13 +31,17 @@ def render_coverage(draft, contents, prefix, blocks):
         ledgers.append(source_coverage(current, source, content, byte_count=size,
                                        include_word_rows=expanded))
     summary = all_sources_summary(ledgers)
-    file_word = "file" if summary['files'] == 1 else "files"
-    summary_slot.caption(f"All sources · {summary['files']} {file_word} tracked · "
-               f"{summary['useful_items_added']} exact items matched · "
-               f"{summary['issues']} issues need review · "
-               f"{summary['files_limited']} files limited · "
-               f"{summary['pages_unread']} pages unread · "
-               f"{summary['compressed_files']} compressed files (originals kept)")
+
+    def show_summary():
+        file_word = "file" if summary['files'] == 1 else "files"
+        summary_slot.caption(f"All sources · {summary['files']} {file_word} tracked · "
+                   f"{summary['useful_items_added']} exact items matched · "
+                   f"{summary['issues']} issues need review · "
+                   f"{summary['files_limited']} files limited · "
+                   f"{summary['pages_unread']} pages unread · "
+                   f"{summary['compressed_files']} compressed files (originals kept)")
+
+    show_summary()
     if not ledgers:
         return draft
     if not expanded:
@@ -92,6 +96,12 @@ def render_coverage(draft, contents, prefix, blocks):
                 except ValueError as exc:
                     st.warning(str(exc))
                 else:
+                    # The summary above was counted before this review, so
+                    # refill its slot now: the count must fall in the same
+                    # interaction, not stay put until the refresh rerun.
+                    # Excluding one review item changes no other count.
+                    summary['issues'] -= 1
+                    show_summary()
                     st.session_state[prefix + "_period_editor_refresh"] = True
                     st.caption("Exclusion saved in this report only. Source and generation checks are unchanged.")
     return draft
