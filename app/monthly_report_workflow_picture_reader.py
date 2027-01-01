@@ -19,6 +19,7 @@ from zipfile import BadZipFile, ZipFile
 
 from PIL import Image, UnidentifiedImageError
 from app.image_open import open_image
+from app.local_ocr import run_tesseract
 from app.monthly_report_metafiles import METAFILES, rasterize_metafile
 from app.monthly_report_picture_titles import WORKFLOW_PICTURES, named_hours, names_procedure, one_page, title_pages
 
@@ -80,9 +81,7 @@ def _words(raw, *, whole=False):
             strip.thumbnail((1800, 1800) if whole else (1600, 400))
             data = BytesIO()
             strip.save(data, format='PNG')
-        result = subprocess.run(['tesseract', 'stdin', 'stdout', '-l', 'eng', '--psm', '11' if whole else '6'],
-                                input=data.getvalue(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                timeout=4, check=False)
+        result = run_tesseract(data.getvalue(), '--psm', '11' if whole else '6', timeout=4)
         return result.stdout.decode('utf-8', 'replace')[:20000 if whole else 2000] if result.returncode == 0 else ''
     except (OSError, ValueError, UnidentifiedImageError, subprocess.TimeoutExpired,
             Image.DecompressionBombError):
