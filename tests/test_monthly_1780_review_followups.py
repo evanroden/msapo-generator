@@ -109,13 +109,21 @@ def test_a_reading_on_a_priced_line_stays_visible():
         assert not _boxed(boxes, _word(page, "80.00"))
 
 
-def test_a_price_column_ends_with_its_table():
+def test_a_reading_below_a_price_column_stays_visible():
     pdf, page = _page([(40, 60, "Part"), (300, 60, "Amount"), (40, 80, "Filter"), (300, 80, "$95.00"),
-                       (40, 200, "Pressure after repair"), (300, 200, "80")])
+                       (300, 200, "80 psi after repair")])
     with pdf:
         boxes = cover_boxes(page, page.get_text())
         assert _boxed(boxes, _word(page, "$95.00"))
         assert not _boxed(boxes, _word(page, "80"))
+
+
+def test_a_price_further_down_a_tall_table_is_still_covered():
+    pdf, page = _page([(40, 60, "Part"), (300, 60, "Amount"), (40, 80, "Filter"), (300, 80, "$100.00"),
+                       (40, 100, "Long synthetic description"), (40, 160, "Seal"), (300, 160, "200")])
+    with pdf:
+        boxes = cover_boxes(page, page.get_text())
+        assert _boxed(boxes, _word(page, "$100.00")) and _boxed(boxes, _word(page, "200"))
 
 
 def test_a_covered_picture_shrunk_to_fit_still_counts_as_covered(monkeypatch, tmp_path):
