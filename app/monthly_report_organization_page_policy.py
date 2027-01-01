@@ -116,5 +116,21 @@ def separate_current_diagrams(body, chart_roots, workflow_roots):
     order = {node: index for index, node in enumerate(body)}
     diagrams = sorted((*charts, *workflows), key=order.__getitem__)
     for workflow in sorted(workflows, key=order.__getitem__):
-        if any(order[node] < order[workflow] for node in diagrams):
-            _ensure_page_start(body, workflow, title_words=_WORKFLOW_TITLES)
+        order = {node: index for index, node in enumerate(body)}
+        earlier = [node for node in diagrams if order[node] < order[workflow]]
+        if not earlier:
+            continue
+        previous = earlier[-1]
+        # Only a boundary after the preceding diagram separates the two:
+        # its own pageBreakBefore starts its page, it does not end it.
+        # A section closing on that diagram does end its page.
+        anchor = workflow
+        title = workflow.getprevious()
+        if (title is not None and title.tag == qn("w:p")
+                and _plain_text(title) in _WORKFLOW_TITLES):
+            anchor = title
+        between = list(body)[order[previous] + 1:order[anchor]]
+        separated = (previous.find(".//" + qn("w:sectPr")) is not None
+                     or any(_is_page_boundary(node) for node in between))
+        if not separated:
+            _ensure_page_start(body, workflow, title_words=_WORKFLOW_TITLES, force=True)

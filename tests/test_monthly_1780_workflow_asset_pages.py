@@ -42,6 +42,15 @@ def test_each_outage_workflow_starts_its_own_page_after_the_chart():
     assert _breaks(night_title) and not _breaks(night)
 
 
+def test_untitled_consecutive_diagrams_each_start_a_page():
+    document = Document()
+    chart = document.add_paragraph("Synthetic chart")
+    day = document.add_paragraph("Synthetic daytime diagram")
+    night = document.add_paragraph("Synthetic after-hours diagram")
+    separate_current_diagrams(document.element.body, [chart._p], [day._p, night._p])
+    assert _breaks(day) and _breaks(night)
+
+
 def test_workflows_separate_without_a_chart_and_keep_existing_boundaries():
     document = Document()
     document.add_paragraph("Synthetic organization heading")
