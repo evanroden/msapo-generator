@@ -374,6 +374,44 @@ def test_summary_preserving_future_followup_is_kept():
     assert "will be repaired next visit" in block.text
 
 
+# Codex P2 (PR #1819): the non-verbatim exception is for grounded
+# readings summaries only, not arbitrary Activity prose with evidence.
+@pytest.mark.parametrize("text,evidence", (
+    # Fabricated equipment attribution: no readings at all.
+    ("The boiler was inspected and found clean.",
+     ["The cooling tower was inspected and found clean."]),
+    # Readings shape, but the subject equipment is invented.
+    ("Boiler readings were within range at 1.2 ppm.",
+     ["Chlorine measured 1.2 ppm and was within range."]),
+    # Unnumbered adverse reading: an all-clear needs a named exception;
+    # the empty opposite-number set accounts for nothing.
+    ("All readings were within range.",
+     ["Chlorine was within range.", "Conductivity was out of range."]),
+))
+def test_non_readings_or_unexcepted_summary_rejected(text, evidence):
+    page = " ".join(evidence)
+    content = SourceContent(source([page], classification="Vendor service"))
+    item = {"source": content.source.id, "page": 1, "row": [],
+            "text": text, "evidence": evidence}
+    with pytest.raises(ValueError):
+        structured.reader_update(
+            (content,), "activity_summary", {"items": [item]})
+
+
+def test_unnumbered_adverse_reading_with_named_exception_is_kept():
+    evidence = ["Chlorine was within range.",
+                "Conductivity was out of range."]
+    content = SourceContent(source(
+        [" ".join(evidence)], classification="Vendor service"))
+    item = {"source": content.source.id, "page": 1, "row": [],
+            "text": "All readings were within range except conductivity, "
+                    "which was out of range.",
+            "evidence": evidence}
+    block, *_ = structured.reader_update(
+        (content,), "activity_summary", {"items": [item]})
+    assert "except conductivity" in block.text
+
+
 # Codex P2 (PR #1812): device/network addresses are work evidence, not
 # personal mailing or street addresses.
 def test_technical_device_address_is_not_private_detail():

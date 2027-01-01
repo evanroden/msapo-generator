@@ -417,11 +417,15 @@ def verify_result_claims(text: str, evidence) -> None:
                         and other_sentence == sentence:
                     opposite_claim = True
                     accounted |= other_numbers
-            if not (opposite_numbers <= accounted
-                    or (not accounted and named_exception)):
+            if not ((opposite_numbers and opposite_numbers <= accounted)
+                    or (not accounted and named_exception)
+                    or (not opposite_numbers and opposite_claim)):
                 # An exception naming no numbers ("except conductivity
                 # and alkalinity") still negates the all-clear; one
-                # naming a different numbered reading does not.
+                # naming a different numbered reading does not. An
+                # unnumbered adverse reading has no numbers to account
+                # for, so the empty set alone never suffices: it needs
+                # a named exception or its own opposite claim (#1819).
                 raise ValueError(
                     "Suggested summary reversed a cited reading result.")
     # Naming an exception requires a cited reading that is one.
@@ -429,6 +433,65 @@ def verify_result_claims(text: str, evidence) -> None:
             r"\bno exceptions?\b", text, re.I) and False not in cited_polarities:
         raise ValueError(
             "Suggested summary invented an exception to its cited readings.")
+
+
+# The non-verbatim exception exists for routine-readings summaries, not
+# arbitrary Activity prose that happens to carry evidence: fabricated
+# equipment attribution ("The boiler was inspected and found clean" on
+# cooling-tower evidence) must stay rejected (#1819). A summary therefore
+# needs readings shape on both sides -- cited evidence carrying a result
+# or a measured quantity, and a summary stating a result -- and every
+# subject word it uses must come from its evidence. Generic summary
+# framing and result vocabulary are exempt; equipment and analyte names
+# are not.
+_SUMMARY_FRAMING = frozenset("""
+    about above acceptable abnormal across after again against all also
+    and are back been below between both but compliant conditions danger
+    dangerously during each either every except exception exceptions
+    failed found from further generally however in including into its
+    level levels limit limits measured measurement measurements meet
+    meets monthly more most no not now of off on only or other out
+    overall parameter parameters passed per quality range readings
+    reading requirements result results routine sample samples
+    satisfactory service specification spec status still system systems
+    taken test tests than that the their then there these this those
+    tolerance treatment under unsatisfactory unacceptable until upon
+    value values visit was water were what when where which while who
+    whom whose why will with within without
+    """.split())
+_WORD = re.compile(r"[A-Za-z][A-Za-z'-]*")
+_QUANTITY = re.compile(
+    r"\d[\d,]*(?:\.\d+)?\s*(?:ppm|ppb|mg/l|g/l|us/cm|µs/cm|ms/cm|"
+    r"ntu|ph|°[cf]|psi|kpa|bar|gpm|l/min|cfm|amps?|volts?|kw|hz|rpm|"
+    r"%|inches|in\.|ft|mm|cm)\b", re.I)
+
+
+def _stem(word: str) -> str:
+    word = word.casefold().strip("'-")
+    for suffix in ("ing", "ed", "es", "s"):
+        if len(word) > len(suffix) + 2 and word.endswith(suffix):
+            return word[:-len(suffix)]
+    return word
+
+
+def verify_readings_summary_shape(text: str, evidence) -> None:
+    """Reject non-verbatim text that is not a grounded readings summary."""
+    joined = "\n".join(evidence)
+    if not (_result_claims(joined) or _QUANTITY.search(joined)):
+        raise ValueError(
+            "Suggested summary evidence cited no readings.")
+    if not _result_claims(text):
+        raise ValueError(
+            "Suggested summary stated no reading result.")
+    evidence_words = {_stem(word) for word in _WORD.findall(joined)}
+    ungrounded = {word for word in _WORD.findall(text)
+                  if len(word) >= 3
+                  and word.casefold() not in _SUMMARY_FRAMING
+                  and _stem(word) not in evidence_words}
+    if ungrounded:
+        raise ValueError(
+            "Suggested summary named subjects absent from its cited "
+            "evidence.")
 
 
 def anchored_fact_problem(fact, source, *, allow_legacy: bool = True) -> str:
