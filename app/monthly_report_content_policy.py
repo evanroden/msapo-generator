@@ -1176,22 +1176,6 @@ def page_allowed(source, page, *, profile=None, destination=None, output_caption
 
 
 def suggested_pages(source):
-    """Pages that go into the report unless someone leaves them out (#1780).
-
-    Every page with read text does, prices included (a vendor's are covered,
-    ENFRA's own print as they are). Blank, signature-only and contract-terms
-    pages stay in the original only.
-    """
-    suggested = []
-    for number, text in enumerate(source.page_texts, 1):
-        kind, _ = source_page_status(source, number)
-        if (kind in {"technical", "review"} or kind == "pricing" and source.suffix == ".pdf") \
-                and text.strip() and not is_near_blank(text):
-            suggested.append(number)
-    return tuple(suggested)
-
-
-def _earlier_suggested_pages(source):
     suggested = []
     for number, text in enumerate(source.page_texts, 1):
         kind, _ = source_page_status(source, number)
@@ -1207,3 +1191,44 @@ def _earlier_suggested_pages(source):
         if (kind == "technical" or kind == "review" and _signed_ph_result(text)) and not is_near_blank(text):
             suggested.append(number)
     return tuple(suggested)
+
+
+def read_pages(source):
+    """Pages that go into the report on upload, with no step for a person (#1780).
+
+    Every page with read text (its own, OCR's or the AI reader's) does, prices
+    included: the section covers a vendor's and keeps ENFRA's own. Blank,
+    near-blank, signature-only and contract-terms pages stay in the original.
+    """
+    result = []
+    for number, text in enumerate(source.page_texts, 1):
+        kind, _ = source_page_status(source, number)
+        if (kind in {"technical", "review", "pricing"} and text.strip()
+                and not is_near_blank(text)):
+            result.append(number)
+    return tuple(result)
+
+
+def admit_read_pages(source):
+    """Select every read page and record that it was admitted automatically.
+
+    The receipt binds the page's exact text and caption, like a person's
+    Include, so a later change to either asks again.
+    """
+    from dataclasses import replace
+    pages = read_pages(source)
+    if not pages:
+        return source
+    reviews, excluded = dict(source.client_page_reviews), dict(source.client_page_exclusions)
+    # A page a person left out stays out.
+    pages = tuple(n for n in pages if excluded.get(n) != page_fingerprint(source, n))
+    overrides = dict(source.client_page_include_overrides)
+    for number in pages:
+        reviews.setdefault(number, page_fingerprint(source, number))
+        if page_requires_deliberate_include(source, number):
+            # A signed lab result reads as "signed" to the plain page check;
+            # its result is what the page is for (#1780).
+            overrides.setdefault(number, page_fingerprint(source, number))
+    return replace(source, selected_pages=tuple(sorted({*source.selected_pages, *pages})),
+                   client_page_reviews=tuple(sorted(reviews.items())),
+                   client_page_include_overrides=tuple(sorted(overrides.items())))

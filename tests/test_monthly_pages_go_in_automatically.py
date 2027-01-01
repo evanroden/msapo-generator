@@ -5,7 +5,9 @@ import pymupdf as fitz
 import pytest
 
 from app import monthly_report_sources as sources
-from app.monthly_report_content_policy import page_allowed, suggested_pages
+from app.monthly_report_content_policy import (
+    admit_read_pages, page_allowed, page_fingerprint, read_pages,
+)
 from app.monthly_report_model import ReportPeriod, synthetic_profiles
 from app.monthly_report_section_uploads import automatic_section_upload, automatic_water_upload
 
@@ -38,27 +40,28 @@ SIGNED = ("SYNTHETIC WATER TREATMENT", "Chlorides: 175 mg/L", "ORP: 310 mV",
           "Inspection result recorded.", "Signed by: Synthetic Technician")
 
 
-def test_read_pages_need_no_look_and_unread_pages_still_wait(monkeypatch, tmp_path):
+def test_read_pages_are_admitted_on_upload_and_unread_pages_still_wait(monkeypatch, tmp_path):
     content = _ingest(monkeypatch, tmp_path, _pdf(TECH))
     source = content.source
-    assert not source.client_page_reviews
-    assert page_allowed(source, 1, profile=PROFILE, destination="improvements")
+    assert not page_allowed(source, 1, profile=PROFILE, destination="improvements")
+    assert page_allowed(admit_read_pages(source), 1, profile=PROFILE, destination="improvements")
     # Text read by OCR counts as read; a page with no text at all does not.
-    ocr_read = replace(source, needs_vision=(1,))
+    ocr_read = admit_read_pages(replace(source, needs_vision=(1,)))
     assert page_allowed(ocr_read, 1, profile=PROFILE, destination="improvements")
-    unread = replace(source, needs_vision=(1,), page_texts=("",))
+    unread = admit_read_pages(replace(source, needs_vision=(1,), page_texts=("",)))
     assert not page_allowed(unread, 1, profile=PROFILE, destination="improvements")
+    # A page a person left out stays out.
+    left_out = replace(source, client_page_exclusions=((1, page_fingerprint(source, 1)),))
+    assert admit_read_pages(left_out) == left_out
 
 
-def test_every_read_page_is_picked_except_terms_and_blank(monkeypatch, tmp_path):
+def test_every_read_page_is_admitted_except_terms_and_blank(monkeypatch, tmp_path):
     content = _ingest(monkeypatch, tmp_path, _pdf(TECH, PRICED, TERMS, SIGNED, ("",)))
-    assert suggested_pages(content.source) == (1, 2, 4)
+    assert read_pages(content.source) == (1, 2, 4)
 
 
 def test_a_new_file_goes_into_its_section_with_prices_covered(monkeypatch, tmp_path):
     content = _ingest(monkeypatch, tmp_path, _pdf(TECH, PRICED, TERMS))
-    content = replace(content, source=replace(content.source,
-                                              selected_pages=suggested_pages(content.source)))
     plan = automatic_section_upload(PROFILE, PERIOD, content, {}, "improvements")
     assert plan.pages == (1, 2)
     assert any(reason.startswith("Page 3:") for reason in plan.exceptions)
@@ -72,8 +75,6 @@ def test_a_new_file_goes_into_its_section_with_prices_covered(monkeypatch, tmp_p
 
 def test_signed_water_results_go_in_without_a_look(monkeypatch, tmp_path):
     content = _ingest(monkeypatch, tmp_path, _pdf(SIGNED, TECH), classification="Water treatment")
-    content = replace(content, source=replace(content.source,
-                                              selected_pages=suggested_pages(content.source)))
     plan = automatic_water_upload(PROFILE, PERIOD, content, {})
     assert plan.pages == (1, 2)
 
@@ -118,8 +119,7 @@ def test_a_page_with_no_text_goes_to_the_ai_reader(monkeypatch, tmp_path):
     filled, notes = read_unread_pages(PROFILE, content, ask=ask)
     assert len(sent) == 1
     assert "Boiler pressure 12 psi." in filled.source.page_texts[0]
-    assert 1 in filled.source.selected_pages
-    assert page_allowed(filled.source, 1, profile=PROFILE, destination="improvements")
+    assert page_allowed(admit_read_pages(filled.source), 1, profile=PROFILE, destination="improvements")
     assert notes == ("Page 1: read by the AI reader.",)
     assert sources.source_bytes(PROFILE, filled.source) == sources.source_bytes(PROFILE, content.source)
 

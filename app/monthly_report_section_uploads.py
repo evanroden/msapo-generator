@@ -100,6 +100,10 @@ class AutomaticWaterUpload:
 
 
 AutomaticSectionUpload = AutomaticWaterUpload
+# Sections whose uploads go in page by page on their own (#1780). MBCx,
+# scorecards and the Accounts Receivable statement keep their whole-file step.
+AUTOMATIC_DESTINATIONS = frozenset({"water_reports", "improvements", "vendor_reports",
+                                    "training_summary", "end_of_life"})
 
 
 def automatic_section_upload(profile, period, content, blocks, destination):
@@ -129,6 +133,9 @@ def automatic_section_upload(profile, period, content, blocks, destination):
             or source.scope_review and reviewed_scope(source, profile) is None):
         return AutomaticWaterUpload(content, (), (
             "Confirm the file's date and site for this report before its pages go in.",))
+    from app.monthly_report_content_policy import admit_read_pages
+    source = admit_read_pages(source)
+    content = replace(content, source=source)
     routes = route_pages((content,), profile, period=period, overrides={source.id: destination},
                          owned=included_pages(blocks))
     permitted, exceptions = [], []

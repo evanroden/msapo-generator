@@ -266,9 +266,12 @@ def test_raster_only_proposal_canary_has_no_automatic_technical_or_image_route(
     assert 1 in content.source.needs_vision
     # A page read by OCR goes in on its own, its prices covered in a vendor
     # section; a page with no text read waits for the AI reader (#1780).
-    assert bool(suggested_pages(content.source)) == (ocr != "unavailable")
+    assert not suggested_pages(content.source)
     assert not page_allowed(content.source, 1)
-    assert page_allowed(content.source, 1, destination="improvements") == (ocr != "unavailable")
+    from app.monthly_report_content_policy import admit_read_pages
+    admitted = admit_read_pages(content.source)
+    assert not page_allowed(admitted, 1)  # no section: the price can't be covered
+    assert page_allowed(admitted, 1, destination="improvements") == (ocr != "unavailable")
     block = structured.native_update((content,), "activity_summary")
     assert not block.text
     assert sources.source_bytes(profile, content.source) == raw

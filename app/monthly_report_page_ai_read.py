@@ -47,7 +47,6 @@ def read_unread_pages(profile, content, *, ask=None):
     """Return (content, notices): every unread page sent once, and retried once."""
     from app import monthly_report_ai as reader
     from app import monthly_report_sources as sources
-    from app.monthly_report_content_policy import suggested_pages
 
     numbers = unread_pages(content)
     if not numbers:
@@ -83,8 +82,6 @@ def read_unread_pages(profile, content, *, ask=None):
         return content, tuple(notices)
     updated = replace(source, page_texts=tuple(texts),
                       notices=tuple(dict.fromkeys((*source.notices, *notices))))
-    chosen = set(source.selected_pages) | (set(suggested_pages(updated)) & set(read))
-    updated = replace(updated, selected_pages=tuple(sorted(chosen)))
     return replace(content, source=updated), tuple(notices)
 
 

@@ -12,6 +12,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import hashlib
 import os
+from dataclasses import replace
 from pathlib import Path
 import tempfile
 from typing import Callable, Iterator
@@ -142,10 +143,11 @@ def ingest_uploaded_selection(profile, uploads, existing=(), *, on_progress=None
                 from app import monthly_report_page_ai_read as ai_read
                 filled = []
                 for content in contents:
-                    if content.source.sha256 not in before and ai_read.unread_pages(content):
-                        content, notes = ai_read.fill_unread_pages(profile, content)
-                        new_messages = (*new_messages, *(f"{content.source.filename}: {note}"
-                                                          for note in notes if "stays out" in note))
+                    if content.source.sha256 not in before:
+                        if ai_read.unread_pages(content):
+                            content, notes = ai_read.fill_unread_pages(profile, content)
+                            new_messages = (*new_messages, *(f"{content.source.filename}: {note}"
+                                                              for note in notes if "stays out" in note))
                     filled.append(content)
                 if tuple(filled) != contents:
                     contents = tuple(filled)

@@ -576,6 +576,12 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
                 contents, messages, receipts = ingest_uploaded_selection(
                     profile, upload, contents, on_progress=on_progress,
                     on_checkpoint=checkpoint)
+                # Every read page of a new file goes in with no step for a
+                # person (#1780); another site's or month's pages stay out.
+                from app.monthly_report_content_policy import admit_read_pages
+                contents = tuple(content if content.source.sha256 in before
+                                 else replace(content, source=admit_read_pages(content.source))
+                                 for content in contents)
                 st.session_state[key] = contents
                 st.session_state[key + "_messages"] = messages
                 st.session_state[key + "_upload_receipts"] = receipts
@@ -1752,7 +1758,8 @@ def render_section_uploads(profile: ReportProfile, period: ReportPeriod, prefix:
     from app.monthly_report_section_uploads import automatic_section_upload, source_route
     from app.monthly_report_setup import merge_blocks
     exceptions_key = local_key + "_automatic_exceptions"
-    if fresh_ids:
+    from app.monthly_report_section_uploads import AUTOMATIC_DESTINATIONS
+    if fresh_ids and destination in AUTOMATIC_DESTINATIONS:
         all_exceptions, combined, shadow = [], {}, dict(blocks)
         refreshed = {c.source.id: c for c in contents}
         from app.monthly_report_model import known_sections

@@ -1,4 +1,4 @@
-"""Signed synthetic lab PDFs suggest review without issuing an upload receipt."""
+"""Signed synthetic lab PDFs go into Water on upload, with no look by a person (#1780)."""
 from dataclasses import replace
 
 import pymupdf as fitz
@@ -36,7 +36,7 @@ def _local_root(monkeypatch, tmp_path):
 @pytest.mark.parametrize("reading", ("pH: 7.4", "Conductivity: 1200 uS/cm", "Colony count: 0 CFU",
     "Chlorides: 175 mg/L", "Free chlorine: 0.8 mg/L", "ORP: 310 mV",
     "Dip slide: < 1,000 CFU/mL", "Legionella result: Not detected"))
-def test_clean_signed_lab_result_is_suggested_and_prepared_only_after_existing_review(reading):
+def test_clean_signed_lab_result_goes_in_on_upload(reading):
     raw = _pdf(reading)
     content = _ingest(raw)
     source = content.source
@@ -46,8 +46,8 @@ def test_clean_signed_lab_result_is_suggested_and_prepared_only_after_existing_r
     assert not source.client_page_reviews
     assert not policy.page_allowed(source, 1, profile=PROFILE, destination="water_reports")
     plan = automatic_water_upload(PROFILE, PERIOD, content, {})
-    assert not plan.pages and not plan.content.source.client_page_reviews
-    assert "visual review" in plan.exceptions[0]
+    assert plan.pages == (1,)
+    assert plan.content.source.client_page_reviews == ((1, policy.page_fingerprint(source, 1)),)
     fingerprint = policy.page_fingerprint(source, 1)
     reviewed = replace(source, client_page_reviews=((1, fingerprint),))
     if policy.page_requires_deliberate_include(source, 1):
@@ -65,17 +65,15 @@ def test_clean_signed_lab_result_is_suggested_and_prepared_only_after_existing_r
     ("Equipment: TEST motor", "PH: 1", "800 555 0100"),
     ("Equipment: TEST motor", "PH:", "1", "800 555 0100"),
 ))
-def test_invalid_or_ambiguous_signed_rows_do_not_get_suggested_or_auto_approved(rows):
+def test_a_read_page_with_an_uncertain_reading_still_goes_in(rows):
     raw = _pdf(*rows)
     content = _ingest(raw)
     assert content.source.classification == "Water treatment"
     assert not content.source.selected_pages
     assert not _ingest(raw).source.selected_pages
-    # Fail closed even when restoring an old suggestion or forcing selection.
-    stale = replace(content, source=replace(content.source, selected_pages=(1,)))
-    plan = automatic_water_upload(PROFILE, PERIOD, stale, {})
-    assert not plan.pages and not plan.content.source.client_page_reviews
-    assert "visual review" in plan.exceptions[0]
+    # The page's text was read, so it prints as the lab sent it (#1780).
+    plan = automatic_water_upload(PROFILE, PERIOD, content, {})
+    assert plan.pages == (1,) and plan.content.source.client_page_reviews
     assert sources.source_bytes(PROFILE, content.source) == raw
 
 
@@ -101,10 +99,14 @@ def test_new_suggestions_never_relax_the_deliberate_gate_in_vendor_slot(reading)
     (("ORP: 310 mV", "Warranty disclaimer. Governing law applies."), "legal"),
 ))
 def test_valid_signed_measurement_cannot_weaken_financial_or_legal_gate(rows, kind):
+    from app.monthly_report_price_cover import needs_cover
     content = _ingest(_pdf(*rows))
     assert policy.source_page_status(content.source, 1)[0] == kind
     assert not content.source.selected_pages
-    assert not automatic_water_upload(PROFILE, PERIOD, content, {}).pages
+    plan = automatic_water_upload(PROFILE, PERIOD, content, {})
+    # A priced lab page goes in with its price covered (#1780); terms stay out.
+    assert plan.pages == ((1,) if kind == "pricing" else ())
+    assert needs_cover(content.source, 1, "water_reports") == (kind == "pricing")
 
 
 def test_ordinary_clean_unsigned_water_page_keeps_the_existing_auto_path():
@@ -117,12 +119,10 @@ def test_ordinary_clean_unsigned_water_page_keeps_the_existing_auto_path():
 
 @pytest.mark.parametrize("reading", ("Chlorides: 175 mg/L", "ORP: 310 mV",
     "Chloride: 1 200 mg/L", "ORP: 310 mV planned", "Legionella: Pending"))
-def test_signed_results_with_technical_context_never_enter_automatically(reading):
-    # A technical sentence used to bypass the signature-only classification.
+def test_signed_results_with_technical_context_go_in_on_upload(reading):
     content = _ingest(_pdf(reading, "Inspection result recorded."))
     plan = automatic_water_upload(PROFILE, PERIOD, content, {})
-    assert not plan.pages and not plan.content.source.client_page_reviews
-    assert any("visual review" in item for item in plan.exceptions)
+    assert plan.pages == (1,) and plan.content.source.client_page_reviews
 
 
 def test_unsigned_ordinary_water_result_remains_eligible_for_automatic_upload():
@@ -145,11 +145,13 @@ def test_wrong_site_signed_result_stays_blocked_even_after_review_and_override()
                               only_pages={(source.id, 1)}, period=PERIOD)
 
 
-def test_unreadable_signed_result_never_gets_automatic_review():
+def test_only_a_signed_result_with_no_text_waits_for_a_reader():
     content = _ingest(_pdf("Chloride: 175 mg/L"))
-    # Simulate a page that cannot be independently read after extraction.
+    # A page with a picture on it but text read goes in; one with no text does not.
     source = replace(content.source, needs_vision=(1,), client_page_reviews=())
-    plan = automatic_water_upload(PROFILE, PERIOD, replace(content, source=source), {})
+    assert automatic_water_upload(PROFILE, PERIOD, replace(content, source=source), {}).pages == (1,)
+    unread = replace(source, page_texts=("",))
+    plan = automatic_water_upload(PROFILE, PERIOD, replace(content, source=unread), {})
     assert not plan.pages and not plan.content.source.client_page_reviews
 
 
@@ -174,7 +176,6 @@ def test_reviewed_signed_result_survives_reopen_and_actual_word_pdf(tmp_path):
                    site=profile.facilities[0].title, service_date="2026-09-12")
         content, _ = sources.ingest(profile, "signed-result.pdf", raw)
         source = content.source
-        assert not automatic_water_upload(profile, draft.period, content, {}).pages
         fingerprint = policy.page_fingerprint(source, 1)
         reviewed = replace(source, client_page_reviews=((1, fingerprint),),
                            client_page_include_overrides=((1, fingerprint),))
@@ -214,13 +215,12 @@ def test_reviewed_signed_result_survives_reopen_and_actual_word_pdf(tmp_path):
      "Summary and recommendations: very slight bacteria counts on both synthetic towers.",
      "It is recommended that current treatment practices be maintained."),
 ))
-def test_tabular_lab_results_are_offered_for_review_never_included(rows):
+def test_tabular_lab_results_go_in_on_upload(rows):
     """#1780: a Legionella certificate and a dip-slide grid were never offered."""
     raw = _pdf(*rows)
     content = _ingest(raw)
     source = content.source
     assert source.classification == "Water treatment"
     assert source.selected_pages == (1,)
-    assert not policy.page_allowed(source, 1, profile=PROFILE, destination="water_reports")
     plan = automatic_water_upload(PROFILE, PERIOD, content, {})
-    assert not plan.pages and "visual review" in plan.exceptions[0]
+    assert plan.pages == (1,)
