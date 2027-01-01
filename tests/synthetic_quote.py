@@ -62,12 +62,11 @@ def build_analysis() -> QuoteAnalysis:
     )
 
 
-def load_synthetic_quote(app):
-    """Seed the sample exactly like a real upload, then rerun the app."""
+def seed_state(state):
+    """Seed the sample into a session-state mapping like a real upload."""
     analysis = build_analysis()
     quote_text = analysis.scope_of_work
     quote_bytes = quote_text.encode("utf-8")
-    state = app.session_state
     values = {
         "po_workspace_identity": uuid4().hex,
         "analysis": analysis,
@@ -90,5 +89,11 @@ def load_synthetic_quote(app):
                 "extraction_error_hash", "extraction_error_message"):
         if key in state:
             del state[key]
+
+
+def load_synthetic_quote(app):
+    """Seed the sample in an AppTest, with a fresh uploader, then rerun."""
+    state = app.session_state
+    seed_state(state)
     state["uploader_nonce"] = (state["uploader_nonce"] if "uploader_nonce" in state else 0) + 1
     return app.run()
