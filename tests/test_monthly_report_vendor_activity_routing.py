@@ -41,7 +41,7 @@ def test_legacy_vendor_pages_are_not_moved_or_cloned_automatically(monkeypatch, 
     assert section_contents((content,), "vendor_reports", {}, {"vendor_reports": legacy}) == (content,)
 
 
-def test_priced_vendor_pages_still_require_exclusion(monkeypatch, tmp_path):
+def test_priced_vendor_pages_print_with_the_prices_covered(monkeypatch, tmp_path):
     import pymupdf as fitz
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
     profile = synthetic_profiles()[0]
@@ -53,10 +53,8 @@ def test_priced_vendor_pages_still_require_exclusion(monkeypatch, tmp_path):
                      selected_pages=(1,),
                      client_page_reviews=((1, page_fingerprint(content.source, 1)),))
     content = replace(content, source=priced)
-    assert not page_allowed(priced, 1)
-    try:
-        prepare_section_pages(profile, (content,), "improvements", {})
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("A priced original vendor page was accepted")
+    from app.monthly_report_price_cover import uncovered_price_assets
+    prepared = prepare_section_pages(profile, (content,), "improvements", {})["improvements"]
+    reference = sources.source_reference(priced, 1)
+    assert prepared.asset_hashes == (sources.covered_page_asset(profile, priced, 1),)
+    assert not uncovered_price_assets(profile, priced, 1, prepared, reference)

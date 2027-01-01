@@ -47,14 +47,15 @@ def test_priced_adjacent_page_and_review_or_scope_fail_closed():
     profile = synthetic_profiles()[0]
     src = content("QUOTE TOTAL: $7,500", "SERVICE REPORT\nVerified chiller test.")
     first, second = route_pages((src,), profile)
-    assert (first.page, first.action, first.destination) == (1, "blocked", None)
+    # A vendor's priced page prints with its prices covered (#1780).
+    assert (first.page, first.action, first.destination) == (1, "ready", "improvements")
     assert (second.page, second.action, second.destination) == (2, "ready", "improvements")
     unreviewed = replace(src, source=replace(src.source, client_page_reviews=()))
     assert route_pages((unreviewed,), profile)[1].action == "review"
     foreign = replace(src, source=replace(src.source, facility="Unrelated facility"))
     assert all(choice.action == "blocked" for choice in route_pages((foreign,), profile))
     unknown = replace(src, source=replace(src.source, facility=""))
-    assert [choice.action for choice in route_pages((unknown,), profile)] == ["blocked", "ready"]
+    assert [choice.action for choice in route_pages((unknown,), profile)] == ["ready", "ready"]
     assert route_pages((replace(unknown, source=replace(unknown.source, client_page_reviews=())),), profile)[1].action == "review"
 
 
@@ -93,7 +94,7 @@ def test_same_source_page_can_be_prepared_once_from_mixed_routes(monkeypatch, tm
         (n, page_fingerprint(source, n)) for n in (1, 2)))
     reviewed = replace(original, source=source)
     planned = route_pages((reviewed,), profile)
-    assert [d.action for d in planned] == ["blocked", "ready"]
+    assert [d.action for d in planned] == ["ready", "ready"]
     route = (source.id, planned[1].destination, 2)
     before = sources.source_bytes(profile, source)
     result = prepare_pages(profile, (reviewed,), (route,))
@@ -102,8 +103,9 @@ def test_same_source_page_can_be_prepared_once_from_mixed_routes(monkeypatch, tm
     assert sources.source_bytes(profile, source) == before == raw
     with pytest.raises(ValueError, match="once|duplicate"):
         prepare_pages(profile, (reviewed,), (route, route))
-    with pytest.raises(ValueError, match="Check page 1"):
-        prepare_pages(profile, (reviewed,), ((source.id, "improvements", 1),))
+    # The priced page prepares too, as its picture with the price covered (#1780).
+    covered, = prepare_pages(profile, (reviewed,), ((source.id, "improvements", 1),))
+    assert covered.asset_hashes == (sources.covered_page_asset(profile, source, 1),)
 
 
 
@@ -163,7 +165,7 @@ def test_reviewed_mbcx_financial_page_routes_only_to_mbcx(monkeypatch, tmp_path)
     profile, content, _ = setup(monkeypatch, tmp_path)
     period = ReportPeriod(2026, 9)
     unreviewed, = route_pages((content,), profile, period=period)
-    assert unreviewed.action == "blocked"
+    assert unreviewed.action in {"blocked", "excluded"}
     approved = reviewed(profile, content)
     route, = route_pages((approved,), profile, period=period)
     assert (route.destination, route.action) == ("mbcx_report", "ready")

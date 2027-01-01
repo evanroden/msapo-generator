@@ -214,8 +214,10 @@ def route_pages(contents, profile=None, *, period=None, overrides=None, owned=No
             # 2026), so pricing detection does not veto that destination.
             ar_upload = override == "accounts_receivable_pdf"
             overridden = page_include_overridden(source, number)
-            if ((kind in {"pricing", "legal", "blank", "signature"} and not financial
-                    and not overridden and not (ar_upload and kind == "pricing"))
+            # A priced page is decided with its destination below: a vendor's
+            # prices print covered, ENFRA's own pages keep theirs (#1780).
+            priced = kind == "pricing" and not financial
+            if ((kind in {"legal", "blank", "signature"} and not overridden)
                     or (contains_price(dict(source.captions).get(number, "")) and not ar_upload)):
                 result.append(PageRoute(*base, None, "blocked", BLOCKED_PAGE))
                 continue
@@ -266,7 +268,8 @@ def route_pages(contents, profile=None, *, period=None, overrides=None, owned=No
                                             "Use the corresponding structured report editor; this source page is retained."))
                 continue
             if not page_allowed(source, number, profile=profile, destination=destination):
-                if financial:
+                if financial or priced and not page_allowed(
+                        _reviewed(source, number), number, profile=profile, destination=destination):
                     # Reviewed financial pages belong only in the MBCx section.
                     result.append(PageRoute(*base, None, "blocked", BLOCKED_PAGE))
                 else:
@@ -275,6 +278,13 @@ def route_pages(contents, profile=None, *, period=None, overrides=None, owned=No
                 continue
             result.append(PageRoute(*base, destination, "ready"))
     return tuple(result)
+
+
+def _reviewed(source, number):
+    """The same page as if it had been looked at: is anything but the look missing?"""
+    from dataclasses import replace
+    reviews = {**dict(source.client_page_reviews), number: page_fingerprint(source, number)}
+    return replace(source, client_page_reviews=tuple(sorted(reviews.items())))
 
 
 def batch_destinations(choices, section_page_owners=(), omitted=(), selected=None, explicit=()):

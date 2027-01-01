@@ -106,13 +106,13 @@ def test_deliberate_override_allows_legal_signature_blank(content):
                                      destination="water_reports").allowed
 
 
-def test_pricing_is_never_overridable(content):
+def test_pricing_is_never_an_override_and_prints_only_covered(content):
+    from app.monthly_report_price_cover import needs_cover
     source, profile = content[0].source, content[1]
     source = overridden(source, 5)
     assert not page_include_overridden(source, 5)
-    assert not page_allowed(source, 5, profile=profile, destination="water_reports")
-    assert not financial_output_gate(source=source, page=5, profile=profile,
-                                     destination="water_reports").allowed
+    # A vendor's priced page prints with its prices covered (#1780).
+    assert needs_cover(source, 5, "water_reports")
 
 
 def test_priced_caption_still_blocks_overridden_page(content):
