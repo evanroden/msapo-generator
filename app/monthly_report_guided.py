@@ -388,6 +388,7 @@ def _forget_block_widgets(prefix, keys):
 
 def _apply_prepared(draft, blocks, additions, incoming_specs, prefix):
     """Apply one reviewed batch atomically; leave the draft intact on conflict."""
+    from app.monthly_report_page_controls import certificates_last
     from app.monthly_report_setup import merge_report_block
     specs = {b.key: b for s in draft.sections for b in s.blocks}
     proposed = dict(blocks)
@@ -396,7 +397,8 @@ def _apply_prepared(draft, blocks, additions, incoming_specs, prefix):
             incoming = incoming_specs.get(key, specs.get(key))
             if block.rows and blocks.get(key) and blocks[key].rows and specs.get(key) != incoming:
                 raise ValueError("The existing table has different columns. Match the uploaded table headings to the current section and try again; nothing was replaced.")
-            proposed[key] = merge_report_block(blocks.get(key), block, specs.get(key), incoming, profile=draft.profile)
+            proposed[key] = certificates_last(blocks.get(key), merge_report_block(
+                blocks.get(key), block, specs.get(key), incoming, profile=draft.profile), draft.sources)
     except ValueError as exc:
         st.error(str(exc))
         st.caption("Nothing was added. Your current draft is retained; correct the source and try again.")
