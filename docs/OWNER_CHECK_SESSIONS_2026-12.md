@@ -71,6 +71,10 @@ The code for these is finished. What is left needs a real file, desktop Word or 
 1. Open a Monthly report. Go through a few sections with Next, Back and the section picker. Press **Shared report history** once while a preview above it is still loading.
 2. **Expected:** Every press works the first time, and nothing moves away under your finger. You see one section at a time, with its preview below the fields. The picker keeps the name you chose, and nothing of the section before stays under the new heading.
 
+### N14 — [#1780](https://github.com/evanroden/msapo-generator/issues/1780) · Real files of one month, two sites
+1. Start a report from last month's combined report. Upload that month's files: the asset tracker, one file that covers both sites, and the water service report with its separate certificate.
+2. **Expected:** The contract and both sites are filled in. The organization chart, both outage procedures and the contact page already have their places; each still needs your look. The file for both sites does not ask for a site. On the Sources page the tracker is one line with **Leave out**, not hundreds of questions. The certificate is the last page of the Water section.
+
 ## One-time fixture preparation (repository checkout, no production changes)
 
 Use Python 3.12, requirements in `requirements-dev.lock`, LibreOffice for the renderer and a newly made disposable local QA folder. The source fixtures are owned by this repository; `tests/fixtures/monthly_report/imperfect_vendor_chemical/MANIFEST.json` records their expected names, SHA-256 and intended review/exclusion.
