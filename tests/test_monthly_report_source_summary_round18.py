@@ -77,13 +77,12 @@ def summary(monkeypatch, tmp_path):
         assert fact.source_id == source.id and fact.page == 1
         assert fact.text == wording and fact.quote == wording
         assert not fact.flags
-        # Facts/classification are part of the scope-bound source revision.
-        # The earlier site decision cannot authorize this changed revision.
-        source = replace(source, facts=facts)
-        assert detail_problems(source, profile, period, in_report=True) == (
+        # The type and facts of the recorded site leave its site decision alone.
+        # A fact that names another site asks for the sites again.
+        elsewhere = replace(source, facts=(replace(fact, facility="Synthetic South Facility"),))
+        assert detail_problems(elsewhere, profile, period, in_report=True) == (
             "source scope changed; review its sites",)
-        source = correct_source_details(
-            source, profile, date(2026, 9, day), profile.facilities[0].key)
+        source = replace(source, facts=facts)
         assert not detail_problems(source, profile, period, in_report=True)
         reviewed.append(source)
 

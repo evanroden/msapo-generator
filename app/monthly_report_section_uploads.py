@@ -109,7 +109,7 @@ def automatic_water_upload(profile, period, content, blocks):
         contains_price, page_fingerprint, source_page_status, water_measurement_needs_review,
     )
     from app.monthly_report_source_details import facility_choice, source_date
-    from app.monthly_report_source_scope import reviewed_scope
+    from app.monthly_report_source_scope import preserve_descriptive_scope, reviewed_scope
     from app.monthly_report_model import ReportPeriod
 
     source = content.source
@@ -191,8 +191,9 @@ def automatic_water_upload(profile, period, content, blocks):
         reviews[number] = page_fingerprint(source, number)
     notice = ("Automatic native-text screen included eligible Water pages; "
               "it did not visually approve image content. Review the attached pages before final export.")
-    updated = replace(source, client_page_reviews=tuple(sorted(reviews.items())),
-                      notices=tuple(dict.fromkeys((*source.notices, notice))))
+    updated = preserve_descriptive_scope(source, replace(
+        source, client_page_reviews=tuple(sorted(reviews.items())),
+        notices=tuple(dict.fromkeys((*source.notices, notice)))), profile)
     return AutomaticWaterUpload(replace(content, source=updated), tuple(permitted), tuple(exceptions))
 
 

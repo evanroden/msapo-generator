@@ -521,11 +521,12 @@ def _apply_pending_fact_approval(draft, prefix):
         ):
             facts[fact.id] = fact
         # Otherwise keep the accepted fact, including human corrections.
-    updated = replace(current, facts=tuple(facts.values()))
+    from app.monthly_report_source_scope import preserve_descriptive_scope
+    updated = preserve_descriptive_scope(current, replace(current, facts=tuple(facts.values())), draft.profile)
     # Only native acceptance may record a receipt for later-month replay.
     from app.monthly_report_ai_replay import record_acceptance
     try:
-        record_acceptance(draft.profile, current, proposed[2])
+        record_acceptance(draft.profile, updated, proposed[2])
     except (OSError, ValueError) as exc:
         st.warning("Fact replay was not saved; current reviewed facts are retained. " + str(exc))
     st.session_state[prefix + "_evidence"] = tuple(
@@ -692,6 +693,7 @@ def render_drafting(draft, blocks, prefix, field, allowed_keys=None, *, editor_c
     evidence_key = prefix + "_evidence"
     contents = st.session_state.get(evidence_key, ())
     from app.monthly_report_ai_replay import ReviewedReplay, replay_reviewed_facts
+    from app.monthly_report_source_scope import preserve_descriptive_scope
     replay_seen_key = prefix + "_accepted_replay_seen"
     seen = set(st.session_state.get(replay_seen_key, ()))
     replayed = {}
@@ -713,7 +715,8 @@ def render_drafting(draft, blocks, prefix, field, allowed_keys=None, *, editor_c
             if past.reusable:
                 facts = {fact.id: fact for fact in source.facts}
                 facts.update((fact.id, fact) for fact in past.reusable)
-                source = replace(source, facts=tuple(facts.values()))
+                source = preserve_descriptive_scope(
+                    source, replace(source, facts=tuple(facts.values())), draft.profile)
                 content = replace(content, source=source)
         replayed[source.id] = st.session_state.get(receipt_key, ReviewedReplay())
         enriched.append(content)
