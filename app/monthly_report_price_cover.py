@@ -13,6 +13,7 @@ the page. When one cannot, the page is not printed at all.
 from __future__ import annotations
 
 import re
+from collections import Counter
 
 # ENFRA's own work and what is billed to the client keep their amounts.
 KEEP_PRICE_DESTINATIONS = frozenset({"vendor_reports", "accounts_receivable_pdf"})
@@ -117,12 +118,15 @@ def cover_boxes(page, page_text: str, ocr_lines=()):
                 middle = (box[0] + box[2]) / 2
                 if box[1] > top and left <= middle <= right and _DIGIT.search(word):
                     cover(li, wi)
-    # A lone currency sign takes the amount printed after it.
+    # A lone currency sign takes the amount printed after it, even when a
+    # table puts the amount in the next cell or on the next line.
     for li, words in enumerate(lines):
         for wi, (_, word) in enumerate(words):
-            if _CURRENCY.match(word) and wi + 1 < len(words):
+            if _CURRENCY.match(word):
                 cover(li, wi)
-                cover(li, wi + 1)
+                follower = _amount_after(lines, li, wi)
+                if follower is not None:
+                    cover(*follower)
     picture_boxes = [box for text, box in ocr_lines
                      if contains_price(text) or any(_money(word) for word in text.split())]
     picture_left = [text for text, box in ocr_lines if box not in picture_boxes]
@@ -144,9 +148,59 @@ def cover_boxes(page, page_text: str, ocr_lines=()):
     found = "\n".join(" ".join(word for _, word in words) for words in lines)
     if not contains_price("\n".join((found, *(text for text, _ in ocr_lines)))):
         return None
+    # ...and each amount in it must sit under a box, not just one of them.
+    hidden = Counter(_key(lines[li][wi][1]) for li, wi in covered)
+    hidden.update(_key(word) for text, box in ocr_lines if box in picture_boxes
+                  for word in text.split() if _DIGIT.search(word))
+    if Counter(_amounts(page_text)) - hidden:
+        return None
     boxes = [lines[li][wi][0] for li, wi in sorted(covered)]
     boxes.extend(picture_boxes)
     return tuple(_padded(box) for box in boxes)
+
+
+def _key(word):
+    """An amount's digits, for matching the page text against what is covered."""
+    return re.sub(r"[^\d.]", "", word).strip(".")
+
+
+def _price_numbers(words):
+    money = [word for word in words if _money(word)]
+    return money or [word for word in words if _DIGIT.search(word)]
+
+
+def _amounts(text):
+    """Every amount the page's text shows as a price, one entry per printing."""
+    from app.monthly_report_content_policy import contains_price
+    lines = [line.split() for line in text.splitlines() if line.strip()]
+    amounts = []
+    for n, words in enumerate(lines):
+        if contains_price(" ".join(words)):
+            amounts.extend(_price_numbers(words))
+        elif (n + 1 < len(lines) and not any(_DIGIT.search(word) for word in words)
+              and not contains_price(" ".join(lines[n + 1]))
+              and contains_price(" ".join(words) + "\n" + " ".join(lines[n + 1]))):
+            # A heading or a lone currency sign whose amount is on the next line.
+            amounts.extend([word for word in lines[n + 1] if _DIGIT.search(word)][:1])
+    return [key for key in map(_key, amounts) if key]
+
+
+def _amount_after(lines, li, wi):
+    """The word that holds the amount for the currency sign at (li, wi)."""
+    words = lines[li]
+    if wi + 1 < len(words):
+        return (li, wi + 1)
+    box = words[wi][0]
+    middle = (box[1] + box[3]) / 2
+    beside = [(other[0], lj, wj) for lj, row in enumerate(lines) if lj != li
+              for wj, (other, word) in enumerate(row)
+              if other[1] <= middle <= other[3] and other[0] >= box[2] - 1 and _DIGIT.search(word)]
+    if beside:
+        _, lj, wj = min(beside)
+        return (lj, wj)
+    if li + 1 < len(lines) and lines[li + 1] and _DIGIT.search(lines[li + 1][0][1]):
+        return (li + 1, 0)
+    return None
 
 
 def _padded(box, pad=1.5):
