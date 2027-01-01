@@ -92,7 +92,9 @@ def reviewed_output(monkeypatch, tmp_path):
     assert [(d.page, d.destination, d.action) for d in decisions] == [
         (1, "improvements", "ready"), (2, "improvements", "ready"),
         (3, "water_reports", "ready"), (4, "water_reports", "ready"),
-        (5, None, "blocked"),
+        # A priced page is no longer blocked outright: it is simply not
+        # selected here, and would print covered in a vendor section (#1780).
+        (5, None, "excluded"),
     ]
     routes = tuple((d.source_id, d.destination, d.page)
                    for d in decisions if d.action == "ready")
