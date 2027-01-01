@@ -158,20 +158,25 @@ def test_flow(page, flow, browser_name, view_name, touch):
             route.abort()
     page.route("**/*", local_only)
     page.goto(url, wait_until="domcontentloaded", timeout=30000)
+    idle = """() => document.querySelector('[data-testid="stApp"]')
+        ?.getAttribute('data-test-script-state') === 'notRunning'"""
     if flow == "purchase":
         # The scope checkboxes come first in the purchase form and sit in a
         # collapsed expander, so open it before waiting for a visible box.
+        # The rest of the form is still arriving while the first run goes on;
+        # press when it has settled, and see the panel open before going on.
         scope = page.get_by_text("Review scope, inclusions, and exclusions", exact=True)
         expect(scope).to_be_visible(timeout=60000)
-        if scope.locator("xpath=ancestor::details[1]").get_attribute("open") is None:
+        page.wait_for_function(idle, timeout=60000)
+        panel = scope.locator("xpath=ancestor::details[1]")
+        if panel.get_attribute("open") is None:
             scope.click()
-        page.wait_for_timeout(100)  # expander animation; no control state is inferred from this
+        expect(panel).to_have_attribute("open", "", timeout=15000)
     page.wait_for_selector(INPUTS, timeout=60000)
-    page.wait_for_function("""() => document.querySelector('[data-testid="stApp"]')
-        ?.getAttribute('data-test-script-state') === 'notRunning'""", timeout=35000)
+    page.wait_for_function(idle, timeout=35000)
 
     if flow == "purchase":
-        expect(scope.locator("xpath=ancestor::details[1]")).to_have_attribute("open", "")
+        expect(panel).to_have_attribute("open", "")
     else:
         expect(page.get_by_label("Include reimbursable business mileage", exact=True)).to_have_count(1)
         expect(page.get_by_label("Split this receipt into multiple reimbursement lines",
