@@ -109,7 +109,10 @@ _FUTURE = re.compile(
     r"\b(?:will|shall|to be|next visit|upcoming)\b", re.I)
 
 
-_CLAUSE_BOUNDARY = re.compile(r"[;,\n]|\.(?=\s|$)")
+# A comma between digits is a thousands separator ("2,400 uS/cm"), not
+# a clause boundary: splitting there breaks the quantity into 2 and 400
+# before _numbers_in can normalize it (#1821).
+_CLAUSE_BOUNDARY = re.compile(r"[;\n]|(?<!\d),|,(?!\d)|\.(?=\s|$)")
 
 
 def _clause_bounds(text: str, match) -> tuple[int, int]:
@@ -390,6 +393,13 @@ def _result_claims(text: str):
                     end = boundary.start()
                     break
             clause = text[start:end]
+            # An exception named after the claim ("All readings were
+            # within range except conductivity") is not this claim's
+            # subject; trim it so subject binding reads the claim
+            # itself. A claim inside the exception keeps its subject.
+            marker = _EXCEPTION.search(clause, match.end() - start)
+            if marker:
+                clause = clause[:marker.start()]
             polarity = (not base_polarity
                         if _NEGATION.search(_assertion_prefix(text, match))
                         else base_polarity)
@@ -428,6 +438,11 @@ def _result_claims(text: str):
                 if any(result.search(segment)
                        for result, _ in _RESULT_CLAIMS):
                     break
+                if _EXCEPTION.search(segment):
+                    # "Except conductivity at 2400 uS/cm, all readings
+                    # were within range": the excepted subject is not
+                    # the overall claim's subject.
+                    break
                 context.append(segment)
                 if borrow_numbers:
                     numbers |= _numbers_in(segment)
@@ -455,6 +470,26 @@ def verify_result_claims(text: str, evidence) -> None:
         if polarity not in cited_polarities:
             raise ValueError(
                 "Suggested summary reversed a cited reading result.")
+        # A claim naming a subject must match that subject's own cited
+        # result, even unnumbered and non-universal: evidence "Chlorine
+        # was abnormal. Conductivity was normal." never supports
+        # "Chlorine readings were normal" (#1821). Every subject word
+        # the evidence itself names as a reading subject must appear
+        # under a cited claim of this polarity; subjectless claims and
+        # words the evidence never made a subject are left to the
+        # polarity and shape checks.
+        subjects = _subject_words(clause)
+        if subjects:
+            cited_subjects = set().union(*(
+                _subject_words(claim[1]) for claim in cited)) \
+                if cited else set()
+            same_subjects = set().union(*(
+                _subject_words(claim[1]) for claim in cited
+                if claim[0] is polarity)) if polarity in cited_polarities \
+                else set()
+            if (subjects & cited_subjects) - same_subjects:
+                raise ValueError(
+                    "Suggested summary reversed a cited reading result.")
         # A claim tied to a numbered reading must match that reading's own
         # result, not another reading's ("conductivity at 2400 was within
         # range" when 2400 was the exception). A sentence naming an
@@ -488,7 +523,10 @@ def verify_result_claims(text: str, evidence) -> None:
             exception_subjects = set()
             named_exception = False
             for marker in _EXCEPTION.finditer(sentence):
-                segment = re.split(r"[,;]", sentence[marker.end():],
+                # Thousands separators do not end the exception segment:
+                # "except conductivity at 2,400 uS/cm" names 2400 whole.
+                segment = re.split(r";|(?<!\d),|,(?!\d)",
+                                   sentence[marker.end():],
                                    maxsplit=1)[0]
                 accounted |= _numbers_in(segment)
                 exception_subjects |= _subject_words(segment)

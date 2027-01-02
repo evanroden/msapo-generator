@@ -856,3 +856,48 @@ def test_scheduled_subject_does_not_suppress_completion():
     verify_completed_claims(
         "The maintenance is scheduled to be completed.",
         ["Chlorine measured 1.2 ppm and was within range."])
+
+
+# Codex P2s (PR #1821, head 25a9ed1): thousands separators are not clause
+# boundaries, and unnumbered subject claims bind to that subject's result.
+def test_thousands_separators_are_not_clause_boundaries():
+    # 2,400 in evidence is the same reading as 2400 in the summary, and
+    # 12,400 the same as 12400, in either direction.
+    verify_result_claims(
+        "All conductivity readings were normal at 2400 uS/cm.",
+        ["Conductivity measured 2,400 uS/cm and was normal."])
+    verify_result_claims(
+        "All conductivity readings were normal at 2,400 uS/cm.",
+        ["Conductivity measured 2400 uS/cm and was normal."])
+    verify_result_claims(
+        "All conductivity readings were normal at 12400 uS/cm.",
+        ["Conductivity measured 12,400 uS/cm and was normal."])
+    # A different quantity still reverses: 2,400 is not 400 or 2.
+    with pytest.raises(ValueError):
+        verify_result_claims(
+            "Conductivity readings were normal at 400 uS/cm.",
+            ["Conductivity measured 2,400 uS/cm and was abnormal."])
+    # An exception naming the comma-formatted adverse reading accounts
+    # for it whole, not just its leading digit group.
+    verify_result_claims(
+        "All readings were within range except conductivity at "
+        "2,400 uS/cm, which was not within range.",
+        ["Chlorine measured 1.2 ppm and was within range.",
+         "Conductivity measured 2,400 uS/cm and was not within range."])
+
+
+def test_unnumbered_subject_claim_binds_to_its_subject():
+    evidence = ["Chlorine was abnormal.", "Conductivity was normal."]
+    # The normal result belongs to conductivity, not chlorine.
+    with pytest.raises(ValueError):
+        verify_result_claims("Chlorine readings were normal.", evidence)
+    with pytest.raises(ValueError):
+        verify_result_claims("Conductivity readings were abnormal.", evidence)
+    # Faithful subject claims pass, as does a subjectless summary.
+    verify_result_claims("Chlorine readings were abnormal.", evidence)
+    verify_result_claims("Conductivity readings were normal.", evidence)
+    verify_result_claims("Readings were normal.", evidence)
+    # Naming both subjects with one polarity still reverses the other.
+    with pytest.raises(ValueError):
+        verify_result_claims(
+            "Chlorine and conductivity readings were normal.", evidence)
