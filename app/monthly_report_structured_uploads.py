@@ -1528,13 +1528,17 @@ def _validate_readings_summary(text, evidence, page_text, *, check_page=True):
     pages have no native text to check passages against; their visual-page
     receipt is required by the caller, as for verbatim passages.
     """
-    from app.monthly_report_ai import numbers
-    normal = lambda value: " ".join(value.casefold().split())
+    from app.monthly_report_ai import (
+        _quote_on_source_token_boundaries, numbers)
     joined = "\n".join(evidence)
+    # Evidence must sit on source token boundaries, as fact-reader quote
+    # validation requires: "2 ppm and was within range" carved out of
+    # "12 ppm" is not evidence for a 2 ppm reading (#1821).
     if (not evidence or any(not passage.strip() for passage in evidence)
             or contains_price(joined) or private_or_boilerplate(joined)
-            or (check_page and any(normal(passage) not in normal(page_text)
-                                   for passage in evidence))):
+            or (check_page and any(
+                not _quote_on_source_token_boundaries(page_text, passage)
+                for passage in evidence))):
         raise ValueError(
             "Suggested summary evidence was not present on the cited source page.")
     if numbers(text) - numbers(joined):

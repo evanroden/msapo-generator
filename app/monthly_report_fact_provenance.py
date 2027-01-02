@@ -223,6 +223,29 @@ def _shared_coordinated_auxiliary(text: str, match):
     return future, negated, past
 
 
+_GOVERNING_CHAIN = frozenset({
+    "also", "are", "be", "been", "being", "finally", "fully", "is",
+    "just", "later", "now", "properly", "shall", "shortly", "soon",
+    "still", "then", "thoroughly", "to", "was", "were", "will", "yet",
+})
+
+
+def _marker_governs(prefix: str, pattern) -> bool:
+    """A planned/future marker governs only the predicate it leads into.
+
+    "Scheduled maintenance completed" asserts completed work: the
+    adjective sits in the subject, with a noun between it and the verb.
+    "Maintenance is scheduled to be completed" does not: only auxiliary
+    chain words stand between the marker and the completion verb (#1821).
+    """
+    for marker in pattern.finditer(prefix):
+        words = re.findall(r"[A-Za-z']+", prefix[marker.end():])
+        if all(word.casefold() in _GOVERNING_CHAIN
+               or word.casefold().endswith("ly") for word in words):
+            return True
+    return False
+
+
 def _asserted_completed(text: str, assertion) -> bool:
     # Only positive completed assertions need completed-work proof. A linked
     # negative outcome ("no repair was completed") must not be converted to
@@ -246,7 +269,8 @@ def _asserted_completed(text: str, assertion) -> bool:
         if shared and shared[0]:
             continue  # shared future/planned auxiliary: not completed yet
         if past or (shared and shared[2]) or not (
-                _PLANNED.search(prefix) or _FUTURE.search(prefix)
+                _marker_governs(prefix, _PLANNED)
+                or _marker_governs(prefix, _FUTURE)
                 or re.search(r"\b(?:next visit|upcoming)\b",
                              trailing, re.I)):
             return True
@@ -297,9 +321,13 @@ _RESULT_CLAIMS = (
                 r"(?:range|limits?|specification|spec|tolerance)\b", re.I), False),
     (re.compile(r"\b(?:above|below|exceed(?:s|ed|ing)?) (?:the )?"
                 r"(?:limit|range|specification|spec|tolerance)\b", re.I), False),
-    (re.compile(r"\bwithin (?:the )?"
+    (re.compile(r"\bwithin (?:the )?(?:normal )?"
                 r"(?:range|limits?|specification|spec|tolerance)\b", re.I), True),
     (re.compile(r"\bin range\b", re.I), True),
+    # "normal" / "within normal limits" is the common positive result;
+    # the lookbehind keeps the within-normal phrase one claim, and
+    # \b keeps "abnormal" (negative, below) from matching here (#1821).
+    (re.compile(r"(?<!within )(?<!within the )\bnormal\b", re.I), True),
     (re.compile(r"\bmeets? (?:the )?(?:requirements?|specification|spec|"
                 r"limits?)\b", re.I), True),
     (re.compile(r"\bun-?satisfactory\b|\bun-?acceptable\b|\babnormal\b|"
@@ -365,17 +393,6 @@ def _result_claims(text: str):
             polarity = (not base_polarity
                         if _NEGATION.search(_assertion_prefix(text, match))
                         else base_polarity)
-            numbers = _numbers_in(clause)
-            if not numbers:
-                for segment in reversed(re.split(
-                        _CLAUSE_BOUNDARY.pattern + "|"
-                        + _COORDINATION.pattern, text[:start], flags=re.I)):
-                    if not segment.strip():
-                        continue
-                    if any(result.search(segment)
-                           for result, _ in _RESULT_CLAIMS):
-                        break
-                    numbers |= _numbers_in(segment)
             # The sentence (semicolon/period bounds; decimals are not
             # boundaries) carries an explicit exception that may sit in
             # a neighbouring comma clause: "All readings were within
@@ -387,9 +404,45 @@ def _result_claims(text: str):
                 elif boundary.start() >= match.end():
                     sent_end = boundary.start()
                     break
+            numbers = _numbers_in(clause)
+            # Subject context: segments before the claim in its sentence,
+            # stopping at a segment carrying a result of its own, so
+            # "Conductivity measured 2400 uS/cm and was not within range"
+            # keeps conductivity as the adverse reading's subject for
+            # exception binding (#1821). Numbers borrow only into a
+            # numberless claim, as before.
+            context = []
+            borrow_numbers = not numbers
+            # Context may cross a semicolon ("Chlorine measured 1.2 ppm;
+            # result was within range") but not a sentence end.
+            ctx_start = 0
+            for boundary in re.finditer(r"\n|\.(?=\s|$)",
+                                        text[:match.start()]):
+                ctx_start = boundary.end()
+            for segment in reversed(re.split(
+                    _CLAUSE_BOUNDARY.pattern + "|"
+                    + _COORDINATION.pattern, text[ctx_start:start],
+                    flags=re.I)):
+                if not segment.strip():
+                    continue
+                if any(result.search(segment)
+                       for result, _ in _RESULT_CLAIMS):
+                    break
+                context.append(segment)
+                if borrow_numbers:
+                    numbers |= _numbers_in(segment)
+            if context:
+                clause = clause + " " + " ".join(reversed(context))
             claims.append((polarity, clause, frozenset(numbers),
                            text[sent_start:sent_end], match.start()))
     return claims
+
+
+def _subject_words(clause: str) -> set:
+    """Analyte/equipment words naming a reading, minus result framing."""
+    return {_stem(word) for word in _WORD.findall(clause)
+            if len(word) >= 3
+            and word.casefold() not in _SUMMARY_FRAMING}
 
 
 def verify_result_claims(text: str, evidence) -> None:
@@ -431,32 +484,50 @@ def verify_result_claims(text: str, evidence) -> None:
                 and (not polarity) in cited_polarities:
             opposite = [claim for claim in cited
                         if claim[0] is not polarity]
-            opposite_numbers = set().union(
-                *(claim[2] for claim in opposite)) if opposite else set()
             accounted = set()
+            exception_subjects = set()
             named_exception = False
             for marker in _EXCEPTION.finditer(sentence):
                 segment = re.split(r"[,;]", sentence[marker.end():],
                                    maxsplit=1)[0]
                 accounted |= _numbers_in(segment)
+                exception_subjects |= _subject_words(segment)
                 named_exception = named_exception or bool(
                     re.search(r"[A-Za-z]{3,}", segment))
             opposite_claim = False
-            for other_polarity, _, other_numbers, other_sentence, _ \
-                    in summary:
+            opposite_subjects = set()
+            for other_polarity, other_clause, other_numbers, \
+                    other_sentence, _ in summary:
                 if other_polarity is not polarity \
                         and other_sentence == sentence:
                     opposite_claim = True
                     accounted |= other_numbers
-            if not ((opposite_numbers and opposite_numbers <= accounted)
-                    or (not accounted and named_exception)
-                    or (not opposite_numbers and opposite_claim)):
-                # An exception naming no numbers ("except conductivity
-                # and alkalinity") still negates the all-clear; one
-                # naming a different numbered reading does not. An
-                # unnumbered adverse reading has no numbers to account
-                # for, so the empty set alone never suffices: it needs
-                # a named exception or its own opposite claim (#1819).
+                    opposite_subjects |= _subject_words(other_clause)
+            # A named exception must name the adverse reading, not merely
+            # contain words: "except chlorine" over evidence that chlorine
+            # was in range and conductivity out reverses the exception
+            # and conceals the actual adverse parameter (#1821). Every
+            # opposite cited reading must be accounted for, by its
+            # numbers or by its subject named in the exception or the
+            # opposite claim; naming a subject that belongs only to a
+            # same-polarity reading accounts for nothing.
+            named_subjects = exception_subjects | opposite_subjects
+            same_subjects = set().union(*(
+                _subject_words(claim[1]) for claim in cited
+                if claim[0] is polarity)) if any(
+                    claim[0] is polarity for claim in cited) else set()
+            adverse_subjects = set().union(*(
+                _subject_words(claim[1]) for claim in opposite)) \
+                if opposite else set()
+            wrong_named = bool(
+                named_subjects & (same_subjects - adverse_subjects))
+            every_opposite_accounted = all(
+                (claim[2] and claim[2] & accounted)
+                or (_subject_words(claim[1]) & named_subjects)
+                or (not claim[2] and not _subject_words(claim[1])
+                    and (named_exception or opposite_claim))
+                for claim in opposite)
+            if wrong_named or not every_opposite_accounted:
                 raise ValueError(
                     "Suggested summary reversed a cited reading result.")
     # Naming an exception requires a cited reading that is one.
@@ -481,7 +552,7 @@ _SUMMARY_FRAMING = frozenset("""
     dangerously during each either every except exception exceptions
     failed found from further generally however in including into its
     level levels limit limits measured measurement measurements meet
-    meets monthly more most no not now of off on only or other out
+    meets monthly more most no normal not now of off on only or other out
     overall parameter parameters passed per quality range readings
     reading requirements result results routine sample samples
     satisfactory service specification spec status still system systems

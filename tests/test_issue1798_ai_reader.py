@@ -758,3 +758,101 @@ def test_shared_future_auxiliary_reaches_comma_middle_verbs():
     verify_completed_claims(
         "The cooling tower was not inspected, cleaned or serviced.",
         ["Chlorine measured 1.2 ppm and was within range."])
+
+
+# Codex P2s (PR #1821): named exceptions bind to adverse subjects, summary
+# evidence respects source token boundaries, normal results are recognized,
+# and a scheduled subject does not make completed work future.
+def test_named_exception_must_name_the_adverse_reading():
+    evidence = ["Chlorine was within range.",
+                "Conductivity was out of range."]
+    # Reversed exception: chlorine was the in-range reading.
+    with pytest.raises(ValueError):
+        verify_result_claims(
+            "All readings were within range except chlorine, which was "
+            "out of range.", evidence)
+    # The faithful exception still passes, as does naming both adverse
+    # readings when there are two.
+    verify_result_claims(
+        "All readings were within range except conductivity, which was "
+        "out of range.", evidence)
+    two_adverse = evidence + ["Alkalinity was out of range."]
+    with pytest.raises(ValueError):
+        verify_result_claims(
+            "All readings were within range except conductivity, which "
+            "was out of range.", two_adverse)
+    verify_result_claims(
+        "All readings were within range except conductivity and "
+        "alkalinity, which were out of range.", two_adverse)
+
+
+def test_summary_evidence_respects_source_token_boundaries():
+    page = "Chlorine measured 12 ppm and was within range."
+    content = SourceContent(source([page], classification="Vendor service"))
+    # Evidence starting inside the source quantity invents 2 ppm.
+    item = {"source": content.source.id, "page": 1, "row": [],
+            "text": "Readings were within range at 2 ppm.",
+            "evidence": ["2 ppm and was within range."]}
+    with pytest.raises(ValueError):
+        structured.reader_update(
+            (content,), "activity_summary", {"items": [item]})
+    item = {"source": content.source.id, "page": 1, "row": [],
+            "text": "Readings were within range at 12 ppm.",
+            "evidence": ["12 ppm and was within range."]}
+    block, *_ = structured.reader_update(
+        (content,), "activity_summary", {"items": [item]})
+    assert "12 ppm" in block.text
+
+
+def test_normal_reading_results_are_recognized():
+    for evidence, text in (
+            (["Chlorine measured 1.2 ppm and was within normal limits."],
+             "All chlorine readings were within normal limits at 1.2 ppm."),
+            (["Chlorine measured 1.2 ppm and was normal."],
+             "All chlorine readings were normal at 1.2 ppm."),
+            (["Chlorine measured 1.2 ppm and was within normal range."],
+             "All chlorine readings were within normal range at 1.2 ppm.")):
+        page = " ".join(evidence)
+        content = SourceContent(source([page],
+                                       classification="Vendor service"))
+        item = {"source": content.source.id, "page": 1, "row": [],
+                "text": text, "evidence": evidence}
+        block, *_ = structured.reader_update(
+            (content,), "activity_summary", {"items": [item]})
+        assert "normal" in block.text
+    # Normal is a positive result: it cannot support an adverse summary,
+    # and an abnormal reading cannot support a normal one.
+    with pytest.raises(ValueError):
+        verify_result_claims(
+            "All chlorine readings were abnormal at 1.2 ppm.",
+            ["Chlorine measured 1.2 ppm and was within normal limits."])
+    with pytest.raises(ValueError):
+        verify_result_claims(
+            "All chlorine readings were normal at 1.2 ppm.",
+            ["Chlorine measured 1.2 ppm and was abnormal."])
+
+
+def test_scheduled_subject_does_not_suppress_completion():
+    from types import SimpleNamespace
+
+    def fact(text):
+        return SimpleNamespace(text=text, quote=text)
+
+    pending = [fact("Scheduled maintenance is pending.")]
+    # Terse completed work needs completed evidence even when the subject
+    # carries a scheduling adjective.
+    with pytest.raises(ValueError, match="unsupported completed work"):
+        verify_draft_outcomes("Scheduled maintenance completed.", pending)
+    verify_draft_outcomes(
+        "Scheduled maintenance completed.",
+        [fact("Scheduled maintenance completed.")])
+    with pytest.raises(ValueError):
+        verify_completed_claims(
+            "Planned maintenance completed.",
+            ["Planned maintenance is pending."])
+    # A planning marker governing the predicate still suppresses it.
+    verify_draft_outcomes(
+        "The maintenance is scheduled to be completed.", pending)
+    verify_completed_claims(
+        "The maintenance is scheduled to be completed.",
+        ["Chlorine measured 1.2 ppm and was within range."])
