@@ -344,9 +344,10 @@ def test_an_uploaded_report_counts_for_its_own_month(full, tmp_path, monkeypatch
     """South brings an older or a newer Word report into October. The contract has September's pages."""
     before = shared()
     got = saved_upload(own_report(tmp_path, monkeypatch, month + " 2026", PAGES), SOUTH, OCTOBER)
-    assert waiting(got.draft) == set(PAGES)
+    # Last month's report needs no picture check (owner decision, 1 Jan 2027).
+    assert waiting(got.draft) == (set() if month == "September" else set(PAGES))
     guided._retain_approved_pictures(got.draft, got.assets, None)
-    assert shared() == before  # Pictures that wait for a review are never shared.
+    assert shared() == before  # Waiting pictures, and last month's, change nothing shared.
     south = approved(got.draft, PAGES)
     guided._retain_approved_pictures(south, got.assets, None)
     own = {page: refs for page, refs in artwork(south).items() if page != COVER}

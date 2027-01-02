@@ -1,7 +1,8 @@
-"""Last month's divider pages and logos skip the picture check (#1780 item 16).
+"""Pictures carried from last month's report skip the picture check (#1780 item 16).
 
-Owner decision, 31 Dec 2026: "Yes, drop it". Other carried pictures, such as
-the cover photograph, still need their check.
+Owner decisions: 31 Dec 2026, "Yes, drop it", for dividers and logos; 1 Jan
+2027, "I can't think of a picture that would have a relevant price to be
+checked and/or covered?", for every carried picture.
 """
 from io import BytesIO
 
@@ -52,15 +53,20 @@ def checked(block):
                for index in range(len(block.asset_hashes)))
 
 
-def test_last_months_logo_skips_the_check_and_the_cover_photo_keeps_it(tmp_path):
+def test_every_picture_carried_from_last_month_skips_the_check(tmp_path):
     blocks = imported(tmp_path, "August 2026", ReportPeriod(2026, 9))
     assert blocks["brand_logo"].asset_hashes and checked(blocks["brand_logo"])
+    assert blocks["cover_photo"].asset_hashes and checked(blocks["cover_photo"])
+
+
+def test_another_months_report_keeps_the_check_except_for_dividers_and_logos(tmp_path):
+    blocks = imported(tmp_path, "June 2026", ReportPeriod(2026, 9))
+    assert checked(blocks["brand_logo"])
     assert blocks["cover_photo"].asset_hashes and not checked(blocks["cover_photo"])
 
 
 def test_only_dividers_and_logos_count_as_standing_artwork():
     assert is_standing_artwork("divider_organization")
     assert is_standing_artwork("brand_logo") and is_standing_artwork("client_logo")
-    for key in ("cover_photo", "org_chart", "business_hours_workflow", "after_hours_workflow",
-                "contact_matrix", "water_reports"):
+    for key in ("cover_photo", "org_chart", "business_hours_workflow", "contact_matrix"):
         assert not is_standing_artwork(key)

@@ -101,7 +101,11 @@ def test_hand_made_pictures_go_to_the_pages_their_own_titles_name(tmp_path):
     assert not plan.get("automatic_workflow_pictures")
     mapped, _ = build_starting_import(path, inspection, plans.values(), profile=PROFILE, period=PERIOD)
     blocks = {block.key: block for block in imported_draft(PROFILE, PERIOD, "Synthetic Editor", mapped).blocks}
-    assert all(len(blocks[page].asset_hashes) == 1 and pending_asset_indexes(blocks[page]) for page in pages)
+    # Each goes to its page. From last month's report for the same sites it
+    # needs no look (owner decision, 1 Jan 2027); from another month it does.
+    from app.monthly_report_start_import import _last_months_report
+    assert all(len(blocks[page].asset_hashes) == 1 and bool(pending_asset_indexes(blocks[page]))
+               != _last_months_report(inspection, PERIOD) for page in pages)
 
 
 def test_the_picture_cards_open_with_the_suggested_pages(tmp_path, printed):
