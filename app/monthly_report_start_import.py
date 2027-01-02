@@ -1485,6 +1485,14 @@ def _build_starting_import(path, inspection, plans, *, source_view=None, _operat
         for plan in active if plan.get("auto_native_diagrams")
         for record in plan.get("word_page_records", ())
     )
+    # Word diagrams drawn from the same sites' report count as carried pictures too.
+    same_site_refs.update(
+        f"docx:{inspection.sha256}:word-sections:{','.join(map(str, record['sections']))}:page:{record['page']}"
+        for plan in active if plan.get("auto_native_diagrams")
+        and plan.get("source_sha256") == inspection.sha256
+        and plan.get("source_site_relation") in ("same", "subset")
+        for record in plan.get("word_page_records", ())
+    )
     recognized = _fresh_automatic_workflow_pictures(path, inspection, active, profile, period, source_view)
     automatic_workflows = {
         (identity, slot) for plan in active

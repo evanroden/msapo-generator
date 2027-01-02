@@ -94,7 +94,9 @@ render_section_setup(working.profile.contract, working.period, "Synthetic Editor
     assert not button(app, "Continue to this month’s updates").disabled
     saved = save_start(app)
     assert block(saved).asset_hashes != block(initial).asset_hashes
-    assert pending_asset_indexes(block(saved)) == (0,)
+    # The incoming report is last month's for October, so its chart needs no
+    # check there (owner decision, 1 Jan 2027); in its own month it still does.
+    assert pending_asset_indexes(block(saved)) == ((0,) if saved_snapshot else ())
     assert library.load_profile(initial.profile.contract, initial.profile.key).block("org_chart").asset_hashes == block(initial).asset_hashes
     assert library.load_snapshot(initial.profile.contract, initial.profile.key, PERIOD).draft.blocks == initial.blocks
     # Reopen through the same ordinary guided wrapper with the imported result.
