@@ -901,3 +901,83 @@ def test_unnumbered_subject_claim_binds_to_its_subject():
     with pytest.raises(ValueError):
         verify_result_claims(
             "Chlorine and conductivity readings were normal.", evidence)
+
+
+# Codex P2s (PR #1821, head 4432083): summary measurements bind analyte,
+# value and unit together; a future-visit mention after a past completion
+# does not make it future work; private details are rechecked on the
+# resolved source quotation.
+def test_summary_measurement_binds_analyte_value_and_unit():
+    evidence = ["Chlorine measured 1.2 ppm and was normal.",
+                "Conductivity measured 2400 uS/cm and was normal."]
+    page = " ".join(evidence)
+    content = SourceContent(source([page], classification="Vendor service"))
+    # Conductivity's value with chlorine's analyte and unit is invented.
+    for text in ("Chlorine readings were normal at 2400 ppm.",
+                 "Conductivity readings were normal at 1.2 uS/cm.",
+                 "Chlorine readings were normal at 2400 uS/cm.",
+                 "Conductivity readings were normal at 1.2 ppm."):
+        item = {"source": content.source.id, "page": 1, "row": [],
+                "text": text, "evidence": evidence}
+        with pytest.raises(ValueError):
+            structured.reader_update(
+                (content,), "activity_summary", {"items": [item]})
+    # Faithful analyte/value/unit combinations pass, together or alone,
+    # as does a subjectless measurement and thousands formatting.
+    for text in ("Chlorine readings were normal at 1.2 ppm.",
+                 "Conductivity readings were normal at 2,400 uS/cm.",
+                 "Chlorine at 1.2 ppm and conductivity at 2400 uS/cm "
+                 "were normal.",
+                 "Readings were normal at 1.2 ppm."):
+        item = {"source": content.source.id, "page": 1, "row": [],
+                "text": text, "evidence": evidence}
+        block, *_ = structured.reader_update(
+            (content,), "activity_summary", {"items": [item]})
+        assert "normal" in block.text
+
+
+def test_completion_ahead_of_next_visit_is_completed_work():
+    from types import SimpleNamespace
+
+    def fact(text):
+        return SimpleNamespace(text=text, quote=text)
+
+    pending = [fact("The pump repair is pending.")]
+    # A past completion that merely precedes a future visit still needs
+    # completed-work evidence.
+    with pytest.raises(ValueError, match="unsupported completed work"):
+        verify_draft_outcomes(
+            "Acme completed the pump repair ahead of the next visit.",
+            pending)
+    with pytest.raises(ValueError):
+        verify_completed_claims(
+            "The pump was repaired before the upcoming visit.",
+            ["The pump repair is pending."])
+    # Supported completion ahead of a visit passes, and genuinely future
+    # timing still suppresses the assertion on either side.
+    verify_draft_outcomes(
+        "Acme completed the pump repair ahead of the next visit.",
+        [fact("Acme completed the pump repair ahead of the next visit.")])
+    verify_completed_claims(
+        "The pump will be repaired at the next visit.",
+        ["Chlorine measured 1.2 ppm and was within range."])
+    verify_completed_claims(
+        "The pump repair is to be completed by the next visit.",
+        ["Chlorine measured 1.2 ppm and was within range."])
+
+
+def test_private_detail_rechecked_after_quote_resolution():
+    page = ("Inspector Jane Doe inspected the cooling tower. "
+            "The cooling tower was inspected and found clean.")
+    value = {"facts": [
+        # Lowercase quote resolves to the named source span: skipped,
+        # exactly as supplying the original quotation is.
+        fact(1, "finding", "The cooling tower was inspected.",
+             "inspector jane doe inspected the cooling tower."),
+        fact(1, "action", "The cooling tower was inspected and found clean.",
+             "The cooling tower was inspected and found clean."),
+    ]}
+    facts = ai.normalize_facts(value, source([page]), (1,), PROFILE, PERIOD)
+    assert [f.text for f in facts] == [
+        "The cooling tower was inspected and found clean."]
+    assert all("Jane Doe" not in f.quote for f in facts)

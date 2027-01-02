@@ -271,11 +271,19 @@ def _asserted_completed(text: str, assertion) -> bool:
                                         maxsplit=1)[0]
         if shared and shared[0]:
             continue  # shared future/planned auxiliary: not completed yet
+        # A trailing future-visit reference suppresses the assertion only
+        # when it times the action itself ("repaired at/by the next
+        # visit", "repaired next visit"). A completion merely ahead of
+        # that visit ("completed the repair ahead of the next visit")
+        # is past work and needs completed evidence (#1821).
+        trailing_future = re.search(
+            r"^\s*(?:next visit|upcoming\b)"
+            r"|\b(?:at|by|during|on|after)\s+(?:the\s+)?"
+            r"(?:next visit|upcoming\b)", trailing, re.I)
         if past or (shared and shared[2]) or not (
                 _marker_governs(prefix, _PLANNED)
                 or _marker_governs(prefix, _FUTURE)
-                or re.search(r"\b(?:next visit|upcoming)\b",
-                             trailing, re.I)):
+                or trailing_future):
             return True
     return False
 
@@ -573,6 +581,143 @@ def verify_result_claims(text: str, evidence) -> None:
             r"\bno exceptions?\b", text, re.I) and False not in cited_polarities:
         raise ValueError(
             "Suggested summary invented an exception to its cited readings.")
+
+
+# A summary measurement is grounded only as a whole: analyte, value and
+# unit together against the same cited reading. Grounding each part
+# independently lets "Chlorine readings were normal at 2400 ppm" borrow
+# conductivity's 2400 and chlorine's ppm from separate passages (#1821).
+_MEASUREMENT_UNITS = {
+    "ppm": "ppm", "ppb": "ppb", "mg/dl": "mg/dl", "mg/l": "mg/l",
+    "ug/l": "ug/l", "µg/l": "ug/l", "g/l": "g/l", "us/cm": "us/cm",
+    "µs/cm": "us/cm", "ms/cm": "ms/cm", "ntu": "ntu",
+    "degrees fahrenheit": "°f", "degree fahrenheit": "°f",
+    "degrees celsius": "°c", "degree celsius": "°c",
+    "°f": "°f", "°c": "°c", "psi": "psi", "psig": "psig",
+    "psia": "psia", "kpa": "kpa", "bar": "bar", "gpm": "gpm",
+    "l/min": "l/min", "cfm": "cfm", "fpm": "fpm", "rpm": "rpm",
+    "kwh": "kwh", "mwh": "mwh", "kw": "kw", "kilowatts": "kw",
+    "kilowatt": "kw", "mw": "mw", "btuh": "btuh", "btu": "btu",
+    "mbh": "mbh", "tons": "ton", "ton": "ton", "pct": "%",
+    "percent": "%", "%": "%", "kva": "kva", "kvah": "kvah",
+    "vac": "vac", "vdc": "vdc", "volts": "v", "volt": "v", "v": "v",
+    "amps": "amp", "amp": "amp", "amperes": "amp", "ampere": "amp",
+    "kvar": "kvar", "sqft": "sqft", "gallons": "gal", "gallon": "gal",
+    "gal": "gal", "lbs": "lb", "lb": "lb", "pounds": "lb",
+    "pound": "lb", "millimeters": "mm", "millimeter": "mm", "mm": "mm",
+    "centimeters": "cm", "centimeter": "cm", "cm": "cm",
+    "meters": "m", "meter": "m", "feet": "ft", "foot": "ft", "ft": "ft",
+    "inches": "in", "inch": "in", "in.": "in", "hz": "hz",
+    "hertz": "hz", "hp": "hp", "hrs": "hr", "hr": "hr",
+    "hours": "hr", "hour": "hr", "mins": "min", "min": "min",
+    "minutes": "min", "minute": "min", "watts": "w", "watt": "w",
+    "w": "w", "cells": "cells", "cell": "cells",
+}
+_MEASUREMENT = re.compile(
+    r"(?<![\w.])([+-]?\d[\d,]*(?:\.\d+)?)(?![\w])\s*("
+    + "|".join(re.escape(unit) for unit in sorted(
+        _MEASUREMENT_UNITS, key=len, reverse=True))
+    + r")?(?![a-z])", re.I)
+_UNIT_WORDS = frozenset(
+    word for unit in _MEASUREMENT_UNITS
+    for word in re.findall(r"[a-z]+", unit))
+_COUNT_NOUNS = frozenset({
+    "reading", "readings", "sample", "samples", "test", "tests",
+    "visit", "visits", "day", "days", "page", "pages"})
+
+
+def _measurement_subjects(segment: str) -> set:
+    subjects = {word for word in _subject_words(segment)
+                if word not in _UNIT_WORDS
+                and word not in {"recorded", "reported", "concentration"}}
+    if re.search(r"\bph\b", segment, re.I):
+        subjects.add("ph")
+    return subjects
+
+
+def _measurements(text: str):
+    """(value, unit, subjects, bare_eligible) for each stated quantity.
+
+    Subjects come from the measurement's own coordinated segment, or
+    from a preceding subject segment in the same sentence when the
+    measurement segment names none ("Chlorine measured; 1.2 ppm was
+    normal"). Borrowing stops at a segment carrying its own quantity
+    or result, so one reading never lends its analyte to another.
+    """
+    found = []
+    for match in _MEASUREMENT.finditer(text):
+        start, end = _clause_bounds(text, match)
+        for boundary in _COORDINATION.finditer(text, start, end):
+            if boundary.end() <= match.start():
+                start = boundary.end()
+            elif boundary.start() >= match.end():
+                end = boundary.start()
+                break
+        segment = text[start:end]
+        subjects = _measurement_subjects(segment)
+        if not subjects:
+            ctx_start = 0
+            for boundary in re.finditer(r"\n|\.(?=\s|$)",
+                                        text[:match.start()]):
+                ctx_start = boundary.end()
+            for prior in reversed(re.split(
+                    _CLAUSE_BOUNDARY.pattern + "|"
+                    + _COORDINATION.pattern, text[ctx_start:start],
+                    flags=re.I)):
+                if not prior.strip():
+                    continue
+                if _NUMBER_TOKEN.search(prior) or _EXCEPTION.search(prior) \
+                        or any(result.search(prior)
+                               for result, _ in _RESULT_CLAIMS):
+                    break
+                subjects = _measurement_subjects(prior)
+                if subjects:
+                    break
+        value = match.group(1).replace(",", "")
+        if "." in value:
+            value = value.rstrip("0").rstrip(".")
+        value = value.lstrip("+").lstrip("0") or "0"
+        if value.startswith("."):
+            value = "0" + value
+        unit = _MEASUREMENT_UNITS.get(
+            (match.group(2) or "").casefold())
+        prefix = segment[:match.start() - start]
+        following = re.match(r"\s*([A-Za-z]+)", text[match.end():])
+        bare_eligible = bool(
+            unit is None
+            and not re.fullmatch(r"(?:19|20)\d{2}", value)
+            and not (following
+                     and following.group(1).casefold() in _COUNT_NOUNS)
+            and ({_stem(word) for word in _WORD.findall(prefix)}
+                 & subjects
+                 or re.search(
+                     r"\b(?:at|measured|recorded|reported|was|is|of)"
+                     r"\s*$|[:=]\s*$", prefix, re.I)))
+        found.append((value, unit, frozenset(subjects), bare_eligible))
+    return found
+
+
+def verify_summary_measurements(text: str, evidence) -> None:
+    """Reject a summary measurement no single cited reading reports."""
+    cited = [measurement for passage in evidence
+             for measurement in _measurements(passage)]
+    cited_subjects = set().union(*(m[2] for m in cited)) if cited else set()
+    for value, unit, subjects, bare_eligible in _measurements(text):
+        relevant = subjects & cited_subjects
+        if unit is not None:
+            candidates = [m for m in cited
+                          if m[0] == value and m[1] == unit]
+            if not candidates or (relevant and not any(
+                    not m[2] or relevant & m[2] for m in candidates)):
+                raise ValueError(
+                    "Suggested summary measurement was not reported by "
+                    "its cited reading.")
+        elif bare_eligible and relevant and not any(
+                m[0] == value and (not m[2] or relevant & m[2])
+                for m in cited):
+            raise ValueError(
+                "Suggested summary measurement was not reported by "
+                "its cited reading.")
 
 
 # The non-verbatim exception exists for routine-readings summaries, not

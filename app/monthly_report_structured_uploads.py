@@ -12,7 +12,8 @@ from app.monthly_report_content_policy import (
 )
 from app.monthly_report_fact_provenance import (
     has_summary_exception, verify_claim_qualifiers, verify_completed_claims,
-    verify_readings_summary_shape, verify_result_claims)
+    verify_readings_summary_shape, verify_result_claims,
+    verify_summary_measurements)
 from app.monthly_report_model import ResolvedBlock, capital_row_within
 from app.monthly_report_pre_model_routing import (
     choose_reader_pages, classify_page, hidden_worksheet_pages, payment_source_page as _payment_source_page,
@@ -1544,6 +1545,15 @@ def _validate_readings_summary(text, evidence, page_text, *, check_page=True):
     if numbers(text) - numbers(joined):
         raise ValueError(
             "Suggested summary included numbers absent from its cited evidence.")
+    # Numbers, units and analytes ground together, not independently:
+    # conductivity's 2400 with chlorine's ppm is an invented reading
+    # even though every part occurs somewhere in the evidence (#1821).
+    try:
+        verify_summary_measurements(text, evidence)
+    except ValueError:
+        raise ValueError(
+            "Suggested summary measurement was not reported by its "
+            "cited reading.") from None
     # The exception is for grounded readings summaries only: arbitrary
     # Activity prose with evidence attached stays ungrounded (#1819).
     verify_readings_summary_shape(text, evidence)

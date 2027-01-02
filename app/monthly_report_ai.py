@@ -816,6 +816,12 @@ def normalize_facts(value, source, pages, profile, period, vendors=()):
             raise ValueError(
                 "A fact's evidence quote was not found on its page. Review the source manually."
             )
+        # Resolution restores the source's capitalization, which the
+        # case-sensitive name/address detectors need: a lowercased quote
+        # must not smuggle a named inspector past the check above
+        # (#1821). Skip it, exactly as the original quotation is skipped.
+        if contains_boilerplate(quote) or contains_private_detail(quote):
+            continue
         if clean_text(quote) != quote:
             raise ValueError("A fact's evidence quote contains contact details. No facts were accepted.")
         # A price-free summary can still cite a priced quote that would be
