@@ -2684,14 +2684,25 @@ def render_structured_uploads(profile, period, prefix, field, destination, *, bl
                             corrections=corrections, accepted_pages=accepted_pages)
                         if not eligible_pages or set(oversized) != set(eligible_pages):
                             raise ValueError("No unmapped eligible pages remain for external reading.")
-                    if len(payloads) > ai.MAX_CALLS:
-                        raise ValueError("These files require more than 80 bounded reading requests. Select fewer sources; no requests were spent.")
+                    # Partial reads beat none (#1798): a tracker workbook
+                    # needing more chunks than the allowance reads what fits;
+                    # unprocessed pages stay in coverage for a later retry
+                    # instead of refusing the whole read or burning allowance
+                    # on chunks that never start.
+                    admitted = []
                     for payload in payloads:
                         refs, _, unavailable = structured._payload_pages(payload)
                         if refs and set(refs).issubset(unavailable):
+                            admitted.append(payload)
                             continue
-                        ai.reserve_call(profile, period)
-                    return payloads
+                        try:
+                            ai.reserve_call(profile, period)
+                        except ValueError:
+                            if admitted:
+                                break
+                            raise
+                        admitted.append(payload)
+                    return tuple(admitted)
                 future = start_receipt(prepare, structured.read_batches)
                 if future is None:
                     raise ValueError("Other document readings are running. Your extracted text is kept; retry reading when they finish.")

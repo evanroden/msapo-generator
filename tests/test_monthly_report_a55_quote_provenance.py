@@ -73,7 +73,6 @@ def test_exact_quote_source_sha_and_page_are_persisted_and_reloaded(tmp_path, mo
     ({"source_sha256": "b" * 64}, "source"),
     ({"page": 2}, "evidence quote"),
     ({"quote": "Pressure exactly 40 psi; repair did not start and a return visit is scheduled."}, "evidence quote"),
-    ({"quote": QUOTE.upper()}, "evidence quote"),
     ({"quote": "Pressure about 40 psi; repair did not start; and a return visit is scheduled."}, "evidence quote"),
     ({"quote": ""}, "incomplete"),
     ({"text": "Pressure about 40 psi; repair started and a return visit is scheduled."}, "negation"),
@@ -85,6 +84,13 @@ def test_exact_quote_source_sha_and_page_are_persisted_and_reloaded(tmp_path, mo
 def test_wrong_source_page_transformed_quote_and_qualifiers_rejected(changes, message):
     with pytest.raises(ValueError, match=message):
         normalize(changes=changes)
+
+
+def test_case_variant_quote_resolves_to_exact_source_span():
+    # #1798: a re-cased copy is presentation, not fabrication; the stored
+    # quote is the source's own characters.
+    fact, = normalize(changes={"quote": QUOTE.upper()})
+    assert fact.quote == QUOTE
 
 
 def test_plausible_fabricated_repair_rejected_after_a_valid_inspection_quote():

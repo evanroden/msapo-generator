@@ -678,6 +678,24 @@ def edit_linked_paragraphs(draft, blocks, prefix, field, allowed_keys=None):
     return blocks
 
 
+def eligible_fact_sources(contents, draft):
+    """Classified, in-scope sources for the bulk find-facts read (#1798).
+
+    An accepted multi-site source carries its sites in the scope receipt,
+    not in ``facility``; requiring a facility string made find-facts report
+    no eligible files right after the operator accepted the source sites.
+    Unknown-site and other-site sources still require individual review.
+    """
+    from app import monthly_report_structured_uploads as structured
+    from app.monthly_report_source_scope import recorded_sites
+
+    return tuple(
+        c for c in structured.reader_sources(contents, "activity_summary")
+        if c.source.classification != "Reference only"
+        and recorded_sites(c.source, draft.profile)
+    )
+
+
 def render_drafting(draft, blocks, prefix, field, allowed_keys=None, *, editor_container=None,
                     extra_targets=()):
     """Return updated draft/blocks; caller still owns snapshot confirmation."""
@@ -750,16 +768,11 @@ def render_drafting(draft, blocks, prefix, field, allowed_keys=None, *, editor_c
             # Bulk reading is an explicit paid action, never an upload side effect.
             # Only previously classified, in-scope files are admitted; the
             # source manager continues to own unknown/other-site decisions.
-            from app import monthly_report_structured_uploads as structured
             names = {
                 name.casefold() for facility in draft.profile.facilities
                 for name in (facility.key, facility.title, *facility.aliases)
             }
-            eligible_all = tuple(
-                c for c in structured.reader_sources(contents, "activity_summary")
-                if c.source.classification != "Reference only"
-                and recorded_sites(c.source, draft.profile)
-            )
+            eligible_all = eligible_fact_sources(contents, draft)
             if len(contents) > 1:
                 st.caption(
                     f"{len(eligible_all)} of {len(contents)} uploaded sources are "
