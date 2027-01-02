@@ -15,8 +15,9 @@ from __future__ import annotations
 import re
 from collections import Counter
 
-# ENFRA's own work and what is billed to the client keep their amounts.
-KEEP_PRICE_DESTINATIONS = frozenset({"vendor_reports", "accounts_receivable_pdf"})
+# ENFRA's own work, what is billed to the client, and ENFRA's own asset
+# tracker (its replacement values) keep their amounts.
+KEEP_PRICE_DESTINATIONS = frozenset({"vendor_reports", "accounts_receivable_pdf", "end_of_life"})
 
 _CURRENCY = re.compile(r"^(?:[$€£¥]|USD|CAD|EUR|GBP)$", re.I)
 _MONEY_TOKEN = re.compile(

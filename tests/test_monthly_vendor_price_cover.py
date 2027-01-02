@@ -50,6 +50,8 @@ def _content(monkeypatch, tmp_path, raw, name="synthetic-vendor.pdf"):
 def test_sections_that_cover_and_sections_that_keep_prices():
     # Section 5 is ENFRA's own in-house work; Accounts Receivable is billed to the client.
     assert keeps_prices("vendor_reports") and keeps_prices("accounts_receivable_pdf")
+    # The asset tracker's replacement values are ENFRA's own figures.
+    assert keeps_prices("end_of_life") and not covers_prices("end_of_life")
     for destination in ("improvements", "water_reports", "utility_analysis", "training_summary"):
         assert covers_prices(destination)
     assert not covers_prices("activity_summary")  # typed text keeps its own price rules
@@ -227,3 +229,11 @@ def test_a_currency_sign_whose_amount_cannot_be_placed_keeps_the_page_out():
 
 def test_pictures_covered_under_an_older_rule_are_made_again():
     assert sources.COVERED_PURPOSE.endswith("-prices-covered-v2")
+
+
+def test_the_asset_trackers_replacement_values_stay_visible(monkeypatch, tmp_path):
+    from app.monthly_report_content_policy import page_allowed
+    tracker = ("SYNTHETIC ASSET TRACKER - FOCUS CAMPUS", "Synthetic chiller  Replacement value: $250,000")
+    content = _content(monkeypatch, tmp_path, _pdf(tracker), name="synthetic-tracker.pdf")
+    assert not needs_cover(content.source, 1, "end_of_life")
+    assert page_allowed(content.source, 1, profile=PROFILE, destination="end_of_life")

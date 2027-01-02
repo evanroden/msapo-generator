@@ -251,7 +251,9 @@ render_section_setup(profile.contract,period,'Synthetic Operator',_field,state=s
     assert not any(b.key == 'activity_summary' and b.text for b in loaded.blocks)
     assert library.imported_original(profile.contract, profile.key).read_bytes() == path.read_bytes()
     assert library.source_view_replay_recorded(profile.contract,profile.key,period,profile.imported_from)
-    assert all(not b.client_asset_reviews for b in loaded.blocks if b.key != 'client_logo')
+    if prior != 'other-month-view':
+        assert all(not b.client_asset_reviews for b in loaded.blocks if b.key != 'client_logo')
+    # Last month's report: its carried pictures need no check (owner decision, 1 Jan 2027).
 
 
 @pytest.mark.parametrize('damage', ['source', 'receipt', 'receipt-missing', 'manifest'])
