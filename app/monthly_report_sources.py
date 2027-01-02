@@ -2152,12 +2152,17 @@ def covered_page_assets(profile: ReportProfile, source: ReportSource, number: in
     first = covered_page_asset(profile, source, number)
     if first is None:
         return frozenset()
-    try:
-        saved = library._read(_covered_record(profile, source, number))
-    except Exception:  # noqa: BLE001 - the made picture alone still counts
-        return frozenset({first})
-    smaller = saved.get("smaller", ()) if isinstance(saved, dict) else ()
-    return frozenset({first, *(ref for ref in smaller if isinstance(ref, str))})
+    record = _covered_record(profile, source, number)
+    smaller = set()
+    # One small file per smaller copy, so two sessions never overwrite each other.
+    for path in record.parent.glob(f"{number}-{COVERED_PURPOSE}-smaller-*.json"):
+        try:
+            saved = library._read(path)
+        except Exception:  # noqa: BLE001 - a damaged record proves nothing
+            continue
+        if isinstance(saved, dict) and saved.get("covers") == first and isinstance(saved.get("asset"), str):
+            smaller.add(saved["asset"])
+    return frozenset({first, *smaller})
 
 
 def _remember_smaller_cover(profile, source, number, original, smaller):
@@ -2165,9 +2170,9 @@ def _remember_smaller_cover(profile, source, number, original, smaller):
     if covered_page_asset(profile, source, number) != original:
         return
     record = _covered_record(profile, source, number)
-    saved = library._read(record)
-    kept = tuple(dict.fromkeys((*saved.get("smaller", ()), smaller)))
-    library._atomic_write(record, library._store_json_bytes({**saved, "smaller": list(kept)}))
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", smaller)
+    library._atomic_write(record.parent / f"{number}-{COVERED_PURPOSE}-smaller-{name}.json",
+                          library._store_json_bytes({"schema": 1, "covers": original, "asset": smaller}))
 
 
 def prices_can_be_covered(profile: ReportProfile, content: SourceContent, number: int, destination: str) -> bool:

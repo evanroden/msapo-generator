@@ -132,7 +132,10 @@ def test_a_covered_picture_shrunk_to_fit_still_counts_as_covered(monkeypatch, tm
     sources.page_image(PROFILE, content, 1, cover_prices=True)
     original = sources.covered_page_asset(PROFILE, content.source, 1)
     sources._remember_smaller_cover(PROFILE, content.source, 1, original, "smaller-synthetic.jpg")
-    assert sources.covered_page_assets(PROFILE, content.source, 1) == {original, "smaller-synthetic.jpg"}
+    # A second session's smaller copy is kept beside the first, never over it.
+    sources._remember_smaller_cover(PROFILE, content.source, 1, original, "other-synthetic.jpg")
+    assert sources.covered_page_assets(PROFILE, content.source, 1) == {
+        original, "smaller-synthetic.jpg", "other-synthetic.jpg"}
 
 
 def test_amounts_after_a_placeholder_in_a_price_column_are_covered():
@@ -177,3 +180,22 @@ def test_amounts_under_a_price_heading_with_other_cells_between_are_covered():
         assert page_has_price(page.get_text())
         boxes = cover_boxes(page, page.get_text())
         assert _boxed(boxes, _word(page, "100.00")) and _boxed(boxes, _word(page, "200.00"))
+
+
+def test_a_reading_elsewhere_on_a_priced_table_page_stays_visible():
+    pdf, page = _page([(40, 60, "Part"), (300, 60, "Amount"), (40, 80, "Filter"), (300, 80, "$95.00"),
+                       (40, 200, "Pressure 80.00 psi")])
+    with pdf:
+        boxes = cover_boxes(page, page.get_text())
+        assert _boxed(boxes, _word(page, "$95.00"))
+        assert not _boxed(boxes, _word(page, "80.00"))
+
+
+def test_a_page_the_ai_reader_read_gives_its_site_even_when_it_was_a_scan(monkeypatch, tmp_path):
+    content = _ingest(monkeypatch, tmp_path, _pdf(("",)))
+    content = replace(content, source=replace(content.source, facility="", service_date="",
+                                              service_month="", needs_vision=(1,)))
+    monkeypatch.setattr(reader, "configured", lambda: True)
+    text = f"SYNTHETIC SERVICE REPORT\nFacility: {SITE}\nService date: 11/17/2026\nReplaced a pump seal."
+    filled, _ = ai_read.read_unread_pages(PROFILE, content, ask=lambda *a: text)
+    assert filled.source.facility and filled.source.needs_vision == (1,)

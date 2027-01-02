@@ -149,16 +149,23 @@ def cover_boxes(page, page_text: str, ocr_lines=()):
                      if contains_price(text) or any(_money(word) for word in text.split())]
     picture_left = [text for text, box in ocr_lines if box not in picture_boxes]
 
+    def reading(li, wi):
+        words = lines[li]
+        return _measured([w for _, w in words], wi, [b for b, _ in words])
+
     def remaining():
-        kept = [" ".join(word for wi, (_, word) in enumerate(words) if (li, wi) not in covered)
+        # A reading with its unit ("80.00 psi") is not a price, so it is left
+        # out of the check as well as left visible.
+        kept = [" ".join(word for wi, (_, word) in enumerate(words)
+                         if (li, wi) not in covered and not reading(li, wi))
                 for li, words in enumerate(lines)]
         return "\n".join((*kept, *picture_left))
 
     if page_has_price(remaining()):
-        # 3. Still priced: every money-shaped number on the page.
+        # 3. Still priced: every money-shaped number on the page but readings.
         for li, words in enumerate(lines):
             for wi, (_, word) in enumerate(words):
-                if _money(word):
+                if _money(word) and not reading(li, wi):
                     cover(li, wi)
     if page_has_price(remaining()):
         return None

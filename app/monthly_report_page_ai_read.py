@@ -102,18 +102,21 @@ def read_unread_pages(profile, content, *, ask=None):
         return content, tuple(notices)
     updated = replace(source, page_texts=tuple(texts),
                       notices=tuple(dict.fromkeys((*source.notices, *notices))))
-    updated = _fill_empty_facts(updated, profile, content)
+    updated = _fill_empty_facts(updated, profile, content, read)
     return replace(content, source=updated), tuple(notices)
 
 
-def _fill_empty_facts(source, profile, content):
+def _fill_empty_facts(source, profile, content, read=()):
     """Read the site and date from the new text where intake found none.
 
-    Only empty fields are filled: anything already read or typed stays.
+    Only empty fields are filled: anything already read or typed stays. The
+    pages the reader just read count as read for this, while they keep their
+    own page flags everywhere else.
     """
     from app.monthly_report_sources import suggest_facts
+    readable = replace(source, needs_vision=tuple(n for n in source.needs_vision if n not in read))
     try:
-        suggested = suggest_facts(source, profile, tables=content.tables)
+        suggested = suggest_facts(readable, profile, tables=content.tables)
     except Exception:  # noqa: BLE001 - the page text is kept; the facts stay for a person
         return source
     filled = {name: getattr(suggested, name) for name in ("facility", "service_date", "service_month")
