@@ -228,7 +228,7 @@ def test_a_currency_sign_whose_amount_cannot_be_placed_keeps_the_page_out():
 
 
 def test_pictures_covered_under_an_older_rule_are_made_again():
-    assert sources.COVERED_PURPOSE.endswith("-prices-covered-v2")
+    assert sources.COVERED_PURPOSE.endswith("-prices-covered-v3")
 
 
 def test_the_asset_trackers_replacement_values_stay_visible(monkeypatch, tmp_path):

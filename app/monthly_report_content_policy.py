@@ -1031,13 +1031,7 @@ def page_status(text, *, unreadable=False):
     normalized = " ".join(text.casefold().split())
     if sum(term in normalized for term in _LEGAL_TERMS) >= 2:
         return "legal", "Contract/legal terms — leave out of the monthly report"
-    words = re.findall(r"[A-Za-z]+", text)
-    # Glyph junk (stray ligature letters such as "fi") and footer-only text
-    # such as "Page 3 of 7" carry no report content: treat them as blank.
-    footer_free = re.sub(r"\b(?:page|pg)\s*\d+(?:\s*(?:of|/)\s*\d+)?\b", " ", text, flags=re.I)
-    if not re.search(r"\d", footer_free) and all(
-            w.casefold() in {"fi", "fl", "ff", "ffi", "ffl", "st"} for w in re.findall(r"[A-Za-z]+", footer_free)):
-        words = []
+    words = [] if content_free(text) else re.findall(r"[A-Za-z]+", text)
     if not words:
         return ("review", "Image or unreadable page — inspect before including") if unreadable else ("blank", "No report content found")
     if _signed_ph_result(text):
@@ -1193,6 +1187,20 @@ def suggested_pages(source):
     return tuple(suggested)
 
 
+def content_free(text):
+    """Glyph junk (stray ligature letters such as "fi") and footer-only text
+    such as "Page 3 of 7" carry no report content."""
+    footer_free = re.sub(r"\b(?:page|pg)\s*\d+(?:\s*(?:of|/)\s*\d+)?\b", " ", text, flags=re.I)
+    return not re.search(r"\d", footer_free) and all(
+        w.casefold() in {"fi", "fl", "ff", "ffi", "ffl", "st"} for w in re.findall(r"[A-Za-z]+", footer_free))
+
+
+def legal_terms_page(text):
+    """Contract terms, whether or not they also name an amount (a liability cap)."""
+    normalized = " ".join(text.casefold().split())
+    return sum(term in normalized for term in _LEGAL_TERMS) >= 2
+
+
 def read_pages(source):
     """Pages that go into the report on upload, with no step for a person (#1780).
 
@@ -1205,8 +1213,9 @@ def read_pages(source):
         kind, _ = source_page_status(source, number)
         # A page of bare numbers was not really read (a footer, or a table
         # without its headings); it keeps its own include step.
-        if (kind in {"technical", "review", "pricing"} and text.strip()
-                and not is_near_blank(text) and not numeric_only_page(text)):
+        if (kind in {"technical", "review", "pricing"} and text.strip() and not content_free(text)
+                and not is_near_blank(text) and not numeric_only_page(text)
+                and not (kind == "pricing" and legal_terms_page(text))):
             result.append(number)
     return tuple(result)
 

@@ -141,6 +141,10 @@ def automatic_section_upload(profile, period, content, blocks, destination):
     permitted, exceptions = [], []
     for route in routes:
         if route.action == "ready" and route.destination == destination:
+            conflict = _page_label_conflict(source.page_texts[route.page - 1], period, profile)
+            if conflict:
+                exceptions.append(f"Page {route.page}: {conflict}")
+                continue
             if not sources.prices_can_be_covered(profile, content, route.page, destination):
                 exceptions.append(sources.PRICES_NOT_COVERED.format(number=route.page, filename=source.filename))
                 continue
@@ -154,6 +158,33 @@ def automatic_section_upload(profile, period, content, blocks, destination):
     exceptions.extend(f"Page {number}: no text could be read on it, so it stays out of the report."
                       for number in unread_pages(content) if number not in reported)
     return AutomaticWaterUpload(content, tuple(permitted), tuple(exceptions))
+
+
+_PAGE_SITE_LABEL = re.compile(r"(?im)^[ \t]*(?:facility|site|building)[ \t]*[:=][ \t]*([^\r\n]{1,160})")
+# When the work was done; a page that names one is judged by it alone.
+_PAGE_EVENT_DATE = re.compile(
+    r"(?im)^[ \t]*(?:service date|completed date|sample date|training date|"
+    r"date completed|completion date|date of service)[ \t]*[:=][ \t]*([^\r\n]{1,120})")
+# A plain date or the date a report was issued, used only when no work date is given.
+_PAGE_OTHER_DATE = re.compile(r"(?im)^[ \t]*(?:date|report date)[ \t]*[:=][ \t]*([^\r\n]{1,120})")
+
+
+def _page_label_conflict(text, period, profile):
+    """Why one page stays out: its own site or date label names another site or month.
+
+    The file's first page can set its date and site; a later page that says
+    otherwise keeps its own word (#1780).
+    """
+    names = {" ".join(name.casefold().split()) for facility in profile.facilities
+             for name in (facility.key, facility.title, *facility.aliases)}
+    if any(" ".join(value.casefold().split()) not in names for value in _PAGE_SITE_LABEL.findall(text)):
+        return "its site label names a site outside this report, so it stays out."
+    from app.monthly_report_sources import _date
+    for value in _PAGE_EVENT_DATE.findall(text) or _PAGE_OTHER_DATE.findall(text):
+        when = _date(value)
+        if when and when[:7] != period.key:
+            return "its date is outside this report's month, so it stays out."
+    return None
 
 
 def automatic_water_upload(profile, period, content, blocks):

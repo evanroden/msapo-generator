@@ -69,10 +69,12 @@ def _retry_section_upload(local_key, signature):
         st.session_state.pop(local_key + "_read", None)
 
 
-def _undecided_pages(content, source):
+def _undecided_pages(content, source, destination=None):
+    """Pages with no decision yet. A section's own rules count: a priced page is
+    decided where that section covers or keeps prices (#1780)."""
     exclusions = dict(source.client_page_exclusions)
     return [n for n in sources.image_numbers(content)
-            if not (n in source.selected_pages and page_allowed(source, n))
+            if not (n in source.selected_pages and page_allowed(source, n, destination=destination))
             and exclusions.get(n) != page_fingerprint(source, n)]
 
 
@@ -807,7 +809,9 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
             from app.monthly_report_content_policy import page_requires_deliberate_include, page_include_overridden
             overridden = page_include_overridden(source, page)
             needs_deliberate = page_requires_deliberate_include(source, page)
-            blocked_content = (kind == "pricing" or needs_deliberate) and not overridden
+            # A PDF page's vendor prices are covered when it prints (#1780).
+            priced_blocked = kind == "pricing" and source.suffix != ".pdf"
+            blocked_content = (priced_blocked or needs_deliberate) and not overridden
             priced_caption = contains_price(caption)
             from app.monthly_report_source_scope import page_site_conflicts
             site_conflict = page_site_conflicts(source.page_texts[page-1], profile)
@@ -829,7 +833,7 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
             elif overridden:
                 st.caption("Selected by your deliberate review. Pages that print blank stay in the original only.")
             if (blocked_content or site_conflict) and page in selected_pages:
-                st.error(("Pages with prices cannot be included." if kind == "pricing" else
+                st.error(("Pages with prices cannot be included." if priced_blocked else
                           "This page needs the deliberate review below before it can be included.")
                          if blocked_content else "Leave this page out. It names a site outside this report's selected sites.")
             fingerprint = page_fingerprint(source, page)
@@ -1411,7 +1415,7 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
         notice.startswith("Automatic native-text screen included eligible Water pages")
         for notice in source.notices)
     compact = (auto_include and included_here
-               and (not _undecided_pages(content, source) or native_auto_screen)
+               and (not _undecided_pages(content, source, destination) or native_auto_screen)
                and all(page_allowed(source, n) for n in included_here)
                and not st.session_state.get(p + "_edit_page_reviews", False))
     from app.monthly_report_source_details import detail_problems
@@ -1441,7 +1445,7 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
         st.warning(notice)
     if folded := quiet_notes_caption(source, blocking_notices):
         st.caption(folded)
-    undecided = [n for n in _undecided_pages(content, source) if (source.id, n) not in existing]
+    undecided = [n for n in _undecided_pages(content, source, destination) if (source.id, n) not in existing]
     if auto_include:
         # Once all this source's decisions are complete, an included PDF is
         # already usable. Reopen full page review only when deliberately asked,
@@ -1549,7 +1553,13 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
         overridable = needs_deliberate and not contains_price(caption) and not site_conflict
         override_key = p + f"_include_override_{page}"
         override_ticked = bool(st.session_state.get(override_key)) if overridable else False
-        blocked_content = (kind == "pricing" and not ar_upload) or needs_deliberate
+        from app.monthly_report_price_cover import covers_prices, keeps_prices
+        from app.monthly_report_section_uploads import AUTOMATIC_DESTINATIONS
+        # A vendor's prices are covered where the page prints; ENFRA's own keep
+        # theirs (#1780). MBCx and utility pages keep their own financial steps.
+        prices_print = keeps_prices(destination) or (
+            destination in AUTOMATIC_DESTINATIONS and covers_prices(destination) and source.suffix == ".pdf")
+        blocked_content = (kind == "pricing" and not ar_upload and not prices_print) or needs_deliberate
         blocked = ((blocked_content and not overridden and not override_ticked)
                    or (contains_price(caption) and not ar_upload) or site_conflict)
         if site_conflict:
@@ -1607,7 +1617,7 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
                 else:
                     clicked.discard(page)
                 st.session_state[clicked_key] = tuple(sorted(clicked))
-            remaining = [n for n in _undecided_pages(content, source) if (source.id, n) not in existing]
+            remaining = [n for n in _undecided_pages(content, source, destination) if (source.id, n) not in existing]
             if auto_include and not remaining:
                 # An exact user-initiated completion receipt is consumed only
                 # after the corresponding pages merge into the report.
@@ -1961,9 +1971,10 @@ def render_section_uploads(profile: ReportProfile, period: ReportPeriod, prefix:
                 content = by_id.get(identity)
                 matches = (content is not None
                            and content.source.fingerprint == request["fingerprint"]
-                           and all(pair in pending and page_allowed(content.source, pair[1])
+                           and all(pair in pending and page_allowed(content.source, pair[1],
+                                                                    destination=destination)
                                    for pair in expected)
-                           and not _undecided_pages(content, content.source))
+                           and not _undecided_pages(content, content.source, destination))
                 if not matches:
                     st.session_state.pop(request_key, None)
                     st.session_state.pop(failure_key, None)

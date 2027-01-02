@@ -2126,8 +2126,9 @@ def page_image(profile: ReportProfile, content: SourceContent, number: int, *, p
 
 
 # v2: every amount must be covered, and a sign's amount in the next cell (#1780).
+# v3: whole price columns, unit columns, price tables whose cells come apart.
 # Pictures made under an older rule are made again, never reused.
-COVERED_PURPOSE = PRINT_CACHE_PURPOSE + "-prices-covered-v2"
+COVERED_PURPOSE = PRINT_CACHE_PURPOSE + "-prices-covered-v3"
 
 
 def covered_page_asset(profile: ReportProfile, source: ReportSource, number: int) -> str | None:
@@ -2139,6 +2140,40 @@ def covered_page_asset(profile: ReportProfile, source: ReportSource, number: int
         return None
     reference = saved.get("asset") if isinstance(saved, dict) else None
     return reference if isinstance(reference, str) else None
+
+
+def _covered_record(profile, source, number):
+    directory = _path(profile, source.sha256, source.suffix).parent / "prepared" / source.sha256
+    return directory / f"{number}-{COVERED_PURPOSE}.json"
+
+
+def covered_page_assets(profile: ReportProfile, source: ReportSource, number: int) -> frozenset:
+    """Every picture of this page with its prices covered: the one made, and
+    any smaller copy of it re-encoded to fit the report's picture allowance."""
+    first = covered_page_asset(profile, source, number)
+    if first is None:
+        return frozenset()
+    record = _covered_record(profile, source, number)
+    smaller = set()
+    # One small file per smaller copy, so two sessions never overwrite each other.
+    for path in record.parent.glob(f"{number}-{COVERED_PURPOSE}-smaller-*.json"):
+        try:
+            saved = library._read(path)
+        except Exception:  # noqa: BLE001 - a damaged record proves nothing
+            continue
+        if isinstance(saved, dict) and saved.get("covers") == first and isinstance(saved.get("asset"), str):
+            smaller.add(saved["asset"])
+    return frozenset({first, *smaller})
+
+
+def _remember_smaller_cover(profile, source, number, original, smaller):
+    """A covered picture re-encoded smaller keeps its covering: the boxes are in the pixels."""
+    if covered_page_asset(profile, source, number) != original:
+        return
+    record = _covered_record(profile, source, number)
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", smaller)
+    library._atomic_write(record.parent / f"{number}-{COVERED_PURPOSE}-smaller-{name}.json",
+                          library._store_json_bytes({"schema": 1, "covers": original, "asset": smaller}))
 
 
 def prices_can_be_covered(profile: ReportProfile, content: SourceContent, number: int, destination: str) -> bool:
@@ -2340,8 +2375,11 @@ def prepare_pages(profile: ReportProfile, contents: tuple[SourceContent, ...],
                     from app.monthly_report_image_shrink import shrink_image_bytes
                     smaller = shrink_image_bytes(normalized.data, budget - total)
                     if smaller is not None and len(smaller[0]) < len(normalized.data):
+                        original = library.asset_reference(normalized.data, normalized.extension)
                         normalized = replace(normalized, data=smaller[0], extension=smaller[1],
                                              width=smaller[2], height=smaller[3])
+                        _remember_smaller_cover(profile, content.source, number, original,
+                                                library.asset_reference(normalized.data, normalized.extension))
                 total += len(normalized.data)
                 if total > budget:
                     raise over_budget(content.source, number)
