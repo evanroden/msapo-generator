@@ -427,10 +427,12 @@ def _result_claims(text: str):
             # stopping at a segment carrying a result of its own, so
             # "Conductivity measured 2400 uS/cm and was not within range"
             # keeps conductivity as the adverse reading's subject for
-            # exception binding (#1821). Numbers borrow only into a
-            # numberless claim, as before.
+            # exception binding (#1821). Context numbers join the
+            # claim's own: a shared-predicate claim ("Chlorine at
+            # 1.2 ppm and conductivity at 2400 uS/cm were normal")
+            # carries both subjects, so it must carry both values for
+            # subject/measurement/polarity binding.
             context = []
-            borrow_numbers = not numbers
             # Context may cross a semicolon ("Chlorine measured 1.2 ppm;
             # result was within range") but not a sentence end.
             ctx_start = 0
@@ -452,8 +454,7 @@ def _result_claims(text: str):
                     # the overall claim's subject.
                     break
                 context.append(segment)
-                if borrow_numbers:
-                    numbers |= _numbers_in(segment)
+                numbers |= _numbers_in(segment)
             if context:
                 clause = clause + " " + " ".join(reversed(context))
             claims.append((polarity, clause, frozenset(numbers),
@@ -487,10 +488,10 @@ def verify_result_claims(text: str, evidence) -> None:
         # words the evidence never made a subject are left to the
         # polarity and shape checks.
         subjects = _subject_words(clause)
+        cited_subjects = set().union(*(
+            _subject_words(claim[1]) for claim in cited)) \
+            if cited else set()
         if subjects:
-            cited_subjects = set().union(*(
-                _subject_words(claim[1]) for claim in cited)) \
-                if cited else set()
             same_subjects = set().union(*(
                 _subject_words(claim[1]) for claim in cited
                 if claim[0] is polarity)) if polarity in cited_polarities \
@@ -500,14 +501,32 @@ def verify_result_claims(text: str, evidence) -> None:
                     "Suggested summary reversed a cited reading result.")
         # A claim tied to a numbered reading must match that reading's own
         # result, not another reading's ("conductivity at 2400 was within
-        # range" when 2400 was the exception). A sentence naming an
-        # exception carries the exception's number beside the overall
-        # result, so it is exempt.
-        if numbers and not _EXCEPTION.search(sentence) and not any(
-                cited_polarity == polarity and numbers & cited_numbers
-                for cited_polarity, _, cited_numbers, *_ in cited):
-            raise ValueError(
-                "Suggested summary reversed a cited reading result.")
+        # range" when 2400 was the exception). Subject, measurement and
+        # polarity bind to the same cited reading: chlorine abnormal at
+        # 1.2 ppm plus bromine normal at 1.2 ppm never supports chlorine
+        # normal at 1.2 ppm, even when chlorine was normal at another
+        # value (#1821). A sentence naming an exception carries the
+        # exception's number beside the overall result, so it is exempt.
+        if numbers and not _EXCEPTION.search(sentence):
+            named = subjects & cited_subjects
+
+            def _same_reading(subject=None):
+                return any(
+                    cited_polarity == polarity
+                    and numbers & cited_numbers
+                    and (subject is None
+                         or subject in _subject_words(cited_clause))
+                    for cited_polarity, cited_clause, cited_numbers, *_
+                    in cited)
+
+            if named:
+                grounded = all(_same_reading(subject)
+                               for subject in named)
+            else:
+                grounded = _same_reading()
+            if not grounded:
+                raise ValueError(
+                    "Suggested summary reversed a cited reading result.")
         # An all-clear (or all-failed) overall claim cannot stand over
         # cited readings of the opposite result -- unless the sentence
         # explicitly excepts them: "All readings were within range

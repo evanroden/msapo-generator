@@ -981,3 +981,26 @@ def test_private_detail_rechecked_after_quote_resolution():
     assert [f.text for f in facts] == [
         "The cooling tower was inspected and found clean."]
     assert all("Jane Doe" not in f.quote for f in facts)
+
+
+def test_numbered_result_binds_subject_measurement_and_polarity():
+    # Codex P2 (PR #1821, head 8110555): chlorine's abnormal 1.2 ppm
+    # cannot borrow bromine's normal 1.2 ppm or chlorine's normal
+    # 0.5 ppm; subject, measurement and polarity must match one cited
+    # reading.
+    evidence = ["Chlorine was abnormal at 1.2 ppm.",
+                "Chlorine was normal at 0.5 ppm.",
+                "Bromine was normal at 1.2 ppm."]
+    with pytest.raises(ValueError):
+        verify_result_claims(
+            "Chlorine readings were normal at 1.2 ppm.", evidence)
+    with pytest.raises(ValueError):
+        verify_result_claims(
+            "Bromine readings were abnormal at 1.2 ppm.", evidence)
+    # Faithful combinations pass.
+    verify_result_claims(
+        "Chlorine readings were abnormal at 1.2 ppm.", evidence)
+    verify_result_claims(
+        "Chlorine readings were normal at 0.5 ppm.", evidence)
+    verify_result_claims(
+        "Bromine readings were normal at 1.2 ppm.", evidence)
