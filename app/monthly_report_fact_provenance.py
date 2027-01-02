@@ -249,6 +249,36 @@ def _marker_governs(prefix: str, pattern) -> bool:
     return False
 
 
+def _deferred_governs(prefix: str) -> bool:
+    """A planning marker deferring the assertion through intervening words.
+
+    "The motor is awaiting parts before it can be repaired" and "The
+    pump is scheduled to have its motor replaced" are deferred work:
+    the marker is the predicate (an auxiliary stands before it) or an
+    infinitive/modal chain leads from it to the verb, even though
+    object words sit between marker and verb (#1821). A scheduling
+    adjective in the subject ("Scheduled maintenance completed") and
+    a marker merely coordinated with the verb ("was scheduled and
+    repaired") do not defer it.
+    """
+    for pattern in (_PLANNED, _FUTURE):
+        for marker in pattern.finditer(prefix):
+            before = prefix[:marker.start()]
+            after = prefix[marker.end():]
+            if re.fullmatch(r"\s*(?:and|but|yet|or|,|&)\s*", after, re.I):
+                continue
+            if re.search(
+                    r"\b(?:is|are|was|were|be|been|being|remains?|remained|"
+                    r"stays?|stood|stands?)\s+(?:still\s+|currently\s+)?$",
+                    before, re.I):
+                return True
+            if re.search(
+                    r"\b(?:to\s+(?:be|have)|can\s+be|could\s+be|will\s+be|"
+                    r"shall\s+be|must\s+be)\b", after, re.I):
+                return True
+    return False
+
+
 def _asserted_completed(text: str, assertion) -> bool:
     # Only positive completed assertions need completed-work proof. A linked
     # negative outcome ("no repair was completed") must not be converted to
@@ -283,6 +313,7 @@ def _asserted_completed(text: str, assertion) -> bool:
         if past or (shared and shared[2]) or not (
                 _marker_governs(prefix, _PLANNED)
                 or _marker_governs(prefix, _FUTURE)
+                or _deferred_governs(prefix)
                 or trailing_future):
             return True
     return False

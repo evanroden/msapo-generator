@@ -1004,3 +1004,34 @@ def test_numbered_result_binds_subject_measurement_and_polarity():
         "Chlorine readings were normal at 0.5 ppm.", evidence)
     verify_result_claims(
         "Bromine readings were normal at 1.2 ppm.", evidence)
+
+
+# Codex P2 (PR #1821, head dd8267f): a planning marker governing a repair
+# through an intervening object/subordinate clause is deferred work, not
+# completed-work evidence.
+def test_deferred_repairs_do_not_satisfy_completed_work():
+    from types import SimpleNamespace
+
+    def fact(text):
+        return SimpleNamespace(text=text, quote=text)
+
+    awaiting = [fact(
+        "The motor is awaiting parts before it can be repaired.")]
+    with pytest.raises(ValueError, match="unsupported completed work"):
+        verify_draft_outcomes("The motor was repaired.", awaiting)
+    with pytest.raises(ValueError):
+        verify_completed_claims(
+            "The motor was repaired.",
+            ["The motor is awaiting parts before it can be repaired."])
+    with pytest.raises(ValueError):
+        verify_completed_claims(
+            "The motor was replaced.",
+            ["The pump is scheduled to have its motor replaced."])
+    # Preserving the deferred status itself needs no completed evidence,
+    # and a scheduling adjective in the subject still asserts.
+    verify_completed_claims(
+        "The motor is awaiting parts before it can be repaired.",
+        ["Chlorine measured 1.2 ppm and was within range."])
+    verify_completed_claims(
+        "Scheduled maintenance completed.",
+        ["Scheduled maintenance completed."])
