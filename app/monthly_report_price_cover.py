@@ -25,8 +25,11 @@ _MONEY_TOKEN = re.compile(
 _DIGIT = re.compile(r"\d")
 # Points between a number and its unit in one cell ("80 psi"); wider is another cell.
 _UNIT_GAP = 6
-_UNIT = re.compile(r"^(?:psig?|°[fc]?|deg(?:rees)?|[fc]|gpm|cfm|kw|kwh|hp|ppm|ppb|%|amps?|volts?|vac|hz|"
-                   r"rpm|ft|inches|lbs?|gal(?:lons?)?|tons?|mbh|btu|inwc|in\.?\s*wc)[.,;:)]?$", re.I)
+# The technical units the content policy knows, so a reading in any of them stays.
+_UNIT = re.compile(r"^(?:psi[ga]?|°[fc]?|deg(?:rees)?|[fc]|gpm|cfm|kw|kwh|mw|mwh|hp|ppm|ppb|%|percent|"
+                   r"amps?|amperes?|volts?|v|vac|hz|khz|rpm|ft|inches|in|mm|cm|m|m3|m³|lbs?|kg|g|"
+                   r"gal(?:lons?)?|liters?|litres?|l|tons?|tonnes?|mbh|btu|inwc|in\.?\s*wc|bar|kpa|pa|"
+                   r"us/cm|µs/cm|hours?|hrs?|minutes?|mins?|seconds?|secs?)[.,;:)]?$", re.I)
 
 
 def keeps_prices(destination) -> bool:

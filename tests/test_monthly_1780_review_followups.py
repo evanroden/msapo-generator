@@ -199,3 +199,13 @@ def test_a_page_the_ai_reader_read_gives_its_site_even_when_it_was_a_scan(monkey
     text = f"SYNTHETIC SERVICE REPORT\nFacility: {SITE}\nService date: 11/17/2026\nReplaced a pump seal."
     filled, _ = ai_read.read_unread_pages(PROFILE, content, ask=lambda *a: text)
     assert filled.source.facility and filled.source.needs_vision == (1,)
+
+
+def test_readings_in_every_technical_unit_stay_visible_on_a_priced_page():
+    pdf, page = _page([(40, 60, "Invoice total: $500.00"), (40, 200, "Pressure 80.00 kPa"),
+                       (40, 220, "Loop 2.50 bar"), (40, 240, "Salt 12.00 kg"), (40, 260, "Volume 3.25 m³")])
+    with pdf:
+        boxes = cover_boxes(page, page.get_text())
+        assert _boxed(boxes, _word(page, "$500.00"))
+        for reading in ("80.00", "2.50", "12.00", "3.25"):
+            assert not _boxed(boxes, _word(page, reading)), reading
