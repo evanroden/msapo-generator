@@ -156,3 +156,24 @@ def test_a_priced_page_included_by_hand_counts_as_decided_in_a_covering_section(
     content = _ingest(monkeypatch, tmp_path, _pdf(priced), classification="Water treatment")
     source = admit_read_pages(content.source)
     assert _undecided_pages(content, source, "water_reports") == []
+
+
+def test_a_price_beside_a_unit_of_measure_column_is_still_covered():
+    pdf, page = _page([(40, 60, "Item"), (200, 60, "Unit price"), (320, 60, "UOM"),
+                       (40, 80, "Valve"), (200, 80, "$100.00"), (320, 80, "ea"),
+                       (40, 100, "Pipe"), (200, 100, "200.00"), (320, 100, "ft")])
+    with pdf:
+        boxes = cover_boxes(page, page.get_text())
+        assert _boxed(boxes, _word(page, "$100.00")) and _boxed(boxes, _word(page, "200.00"))
+
+
+def test_amounts_under_a_price_heading_with_other_cells_between_are_covered():
+    """The text reads "Unit price", "UOM", "Valve", "100.00", ...: still a priced page."""
+    from app.monthly_report_price_cover import page_has_price
+    pdf, page = _page([(40, 60, "Item"), (200, 60, "Unit price"), (320, 60, "UOM"),
+                       (40, 80, "Valve"), (200, 80, "100.00"), (320, 80, "ea"),
+                       (40, 100, "Pipe"), (200, 100, "200.00"), (320, 100, "ft")])
+    with pdf:
+        assert page_has_price(page.get_text())
+        boxes = cover_boxes(page, page.get_text())
+        assert _boxed(boxes, _word(page, "100.00")) and _boxed(boxes, _word(page, "200.00"))

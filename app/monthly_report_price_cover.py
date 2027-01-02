@@ -22,6 +22,8 @@ _CURRENCY = re.compile(r"^(?:[$€£¥]|USD|CAD|EUR|GBP)$", re.I)
 _MONEY_TOKEN = re.compile(
     r"[$€£¥]|^\(?-?\d{1,3}(?:,\d{3})+(?:\.\d+)?\)?[.,;:]?$|^\(?-?\d+\.\d{2}\)?[.,;:]?$")
 _DIGIT = re.compile(r"\d")
+# Points between a number and its unit in one cell ("80 psi"); wider is another cell.
+_UNIT_GAP = 6
 _UNIT = re.compile(r"^(?:psig?|°[fc]?|deg(?:rees)?|[fc]|gpm|cfm|kw|kwh|hp|ppm|ppb|%|amps?|volts?|vac|hz|"
                    r"rpm|ft|inches|lbs?|gal(?:lons?)?|tons?|mbh|btu|inwc|in\.?\s*wc)[.,;:)]?$", re.I)
 
@@ -56,8 +58,17 @@ def uncovered_price_assets(profile, source, page, block, reference):
 
 
 def page_has_price(text: str) -> bool:
-    from app.monthly_report_content_policy import contains_price
-    return contains_price(text)
+    """A price in the text, or a price column heading ("Unit price") with
+    amounts below it, though the text puts other cells between them."""
+    from app.monthly_report_content_policy import contains_price, price_column
+    if contains_price(text):
+        return True
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    for n, line in enumerate(lines):
+        if price_column(line) and not _DIGIT.search(line):
+            if any(_money(word) for later in lines[n + 1:] for word in later.split()):
+                return True
+    return False
 
 
 def _lines(page):
@@ -96,7 +107,7 @@ def cover_boxes(page, page_text: str, ocr_lines=()):
     `ocr_lines` holds (text, box) for lines read from a picture on the page.
     """
     from app.monthly_report_content_policy import contains_price
-    if not contains_price(page_text):
+    if not page_has_price(page_text):
         return ()
     lines = _lines(page)
     covered = set()
@@ -110,17 +121,17 @@ def cover_boxes(page, page_text: str, ocr_lines=()):
         text = " ".join(word for _, word in words)
         if not contains_price(text):
             continue
-        for wi in _price_indexes([word for _, word in words]):
+        for wi in _price_indexes([word for _, word in words], [box for box, _ in words]):
             cover(li, wi)
     # 2. Every number printed under a price heading, however far down: a
     #    table's end can't be told safely, and an uncovered price would print.
     #    Only a reading with its unit after it ("80 psi") stays visible.
     for left, right, top in _column_ranges(lines):
         for li, words in enumerate(lines):
-            plain = [word for _, word in words]
+            plain, boxes = [word for _, word in words], [box for box, _ in words]
             for wi, (box, word) in enumerate(words):
                 if (box[1] > top and left <= (box[0] + box[2]) / 2 <= right
-                        and _DIGIT.search(word) and not _measured(plain, wi)):
+                        and _DIGIT.search(word) and not _measured(plain, wi, boxes)):
                     cover(li, wi)
     # A lone currency sign takes the amount printed after it, even when a
     # table puts the amount in the next cell or on the next line.
@@ -142,17 +153,17 @@ def cover_boxes(page, page_text: str, ocr_lines=()):
                 for li, words in enumerate(lines)]
         return "\n".join((*kept, *picture_left))
 
-    if contains_price(remaining()):
+    if page_has_price(remaining()):
         # 3. Still priced: every money-shaped number on the page.
         for li, words in enumerate(lines):
             for wi, (_, word) in enumerate(words):
                 if _money(word):
                     cover(li, wi)
-    if contains_price(remaining()):
+    if page_has_price(remaining()):
         return None
     # Every price the page's full text shows must have been found on the page.
     found = "\n".join(" ".join(word for _, word in words) for words in lines)
-    if not contains_price("\n".join((found, *(text for text, _ in ocr_lines)))):
+    if not page_has_price("\n".join((found, *(text for text, _ in ocr_lines)))):
         return None
     # ...and each amount in it must sit under a box, not just one of them.
     hidden = Counter(_key(lines[li][wi][1]) for li, wi in covered)
@@ -170,18 +181,24 @@ def _key(word):
     return re.sub(r"[^\d.]", "", word).strip(".")
 
 
-def _measured(words, index):
-    """A number followed by an engineering unit ("80.00 psi") is a reading, not money."""
+def _measured(words, index, boxes=None):
+    """A number followed by an engineering unit ("80.00 psi") is a reading, not money.
+
+    With word boxes, the unit must sit right after the number: a unit in the
+    next table cell ("200.00 | ft") is a unit-of-measure column, and the
+    number beside it is still a price.
+    """
     word = words[index]
-    return (not re.search(r"[$€£¥]", word) and index + 1 < len(words)
-            and bool(_UNIT.match(words[index + 1])))
+    if re.search(r"[$€£¥]", word) or index + 1 >= len(words) or not _UNIT.match(words[index + 1]):
+        return False
+    return boxes is None or boxes[index + 1][0] - boxes[index][2] <= _UNIT_GAP
 
 
-def _price_indexes(words):
+def _price_indexes(words, boxes=None):
     """Which words of a priced line are its amounts."""
-    money = [i for i, word in enumerate(words) if _money(word) and not _measured(words, i)]
+    money = [i for i, word in enumerate(words) if _money(word) and not _measured(words, i, boxes)]
     return money or [i for i, word in enumerate(words)
-                     if _DIGIT.search(word) and not _measured(words, i)]
+                     if _DIGIT.search(word) and not _measured(words, i, boxes)]
 
 
 def _price_numbers(words):
