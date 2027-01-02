@@ -209,3 +209,11 @@ def test_readings_in_every_technical_unit_stay_visible_on_a_priced_page():
         assert _boxed(boxes, _word(page, "$500.00"))
         for reading in ("80.00", "2.50", "12.00", "3.25"):
             assert not _boxed(boxes, _word(page, reading)), reading
+
+
+def test_an_amount_in_millions_is_covered_not_read_as_metres():
+    pdf, page = _page([(40, 60, "Invoice total: 2.00 M"), (40, 100, "Budget $ 3.50 m")])
+    with pdf:
+        boxes = cover_boxes(page, page.get_text())
+        assert boxes
+        assert _boxed(boxes, _word(page, "2.00")) and _boxed(boxes, _word(page, "3.50"))

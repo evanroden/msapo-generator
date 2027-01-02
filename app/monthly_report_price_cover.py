@@ -26,8 +26,10 @@ _DIGIT = re.compile(r"\d")
 # Points between a number and its unit in one cell ("80 psi"); wider is another cell.
 _UNIT_GAP = 6
 # The technical units the content policy knows, so a reading in any of them stays.
+# A bare "m" is left out: "2.00 M" is also an amount in millions, and a covered
+# reading is the safe side of that doubt.
 _UNIT = re.compile(r"^(?:psi[ga]?|°[fc]?|deg(?:rees)?|[fc]|gpm|cfm|kw|kwh|mw|mwh|hp|ppm|ppb|%|percent|"
-                   r"amps?|amperes?|volts?|v|vac|hz|khz|rpm|ft|inches|in|mm|cm|m|m3|m³|lbs?|kg|g|"
+                   r"amps?|amperes?|volts?|v|vac|hz|khz|rpm|ft|inches|in|mm|cm|m3|m³|lbs?|kg|g|"
                    r"gal(?:lons?)?|liters?|litres?|l|tons?|tonnes?|mbh|btu|inwc|in\.?\s*wc|bar|kpa|pa|"
                    r"us/cm|µs/cm|hours?|hrs?|minutes?|mins?|seconds?|secs?)[.,;:)]?$", re.I)
 
@@ -202,6 +204,8 @@ def _measured(words, index, boxes=None):
     word = words[index]
     if re.search(r"[$€£¥]", word) or index + 1 >= len(words) or not _UNIT.match(words[index + 1]):
         return False
+    if index and _CURRENCY.match(words[index - 1]):
+        return False  # "$ 80.00 ..." is an amount whatever follows it
     return boxes is None or boxes[index + 1][0] - boxes[index][2] <= _UNIT_GAP
 
 
