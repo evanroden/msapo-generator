@@ -217,3 +217,10 @@ def test_an_amount_in_millions_is_covered_not_read_as_metres():
         boxes = cover_boxes(page, page.get_text())
         assert boxes
         assert _boxed(boxes, _word(page, "2.00")) and _boxed(boxes, _word(page, "3.50"))
+
+
+def test_an_amount_that_names_its_currency_is_covered():
+    pdf, page = _page([(40, 60, "Invoice total: 500.00 in USD"), (40, 100, "Fee 75.00 ft USD")])
+    with pdf:
+        boxes = cover_boxes(page, page.get_text())
+        assert _boxed(boxes, _word(page, "500.00")) and _boxed(boxes, _word(page, "75.00"))
