@@ -1554,8 +1554,11 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
         override_key = p + f"_include_override_{page}"
         override_ticked = bool(st.session_state.get(override_key)) if overridable else False
         from app.monthly_report_price_cover import covers_prices, keeps_prices
-        # A vendor's prices are covered where the page prints; ENFRA's own keep theirs (#1780).
-        prices_print = keeps_prices(destination) or covers_prices(destination) and source.suffix == ".pdf"
+        from app.monthly_report_section_uploads import AUTOMATIC_DESTINATIONS
+        # A vendor's prices are covered where the page prints; ENFRA's own keep
+        # theirs (#1780). MBCx and utility pages keep their own financial steps.
+        prices_print = keeps_prices(destination) or (
+            destination in AUTOMATIC_DESTINATIONS and covers_prices(destination) and source.suffix == ".pdf")
         blocked_content = (kind == "pricing" and not ar_upload and not prices_print) or needs_deliberate
         blocked = ((blocked_content and not overridden and not override_ticked)
                    or (contains_price(caption) and not ar_upload) or site_conflict)
