@@ -234,3 +234,11 @@ def test_old_ocr_boxes_go_when_the_ai_reader_reads_a_footer_only_page(monkeypatc
     filled, _ = ai_read.read_unread_pages(PROFILE, content, ask=lambda *a: "USD 500.00\nService report")
     assert filled.source.page_texts[0].startswith("USD 500.00")
     assert [span[0] for span in filled.ocr_spans] == [2]
+
+
+def test_a_version_number_below_a_covered_total_stays_visible():
+    pdf, page = _page([(40, 60, "Invoice total: $500.00"), (40, 200, "Firmware version: 2.00")])
+    with pdf:
+        boxes = cover_boxes(page, page.get_text())
+        assert _boxed(boxes, _word(page, "$500.00"))
+        assert not _boxed(boxes, _word(page, "2.00"))

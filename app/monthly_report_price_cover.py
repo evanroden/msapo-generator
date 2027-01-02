@@ -161,9 +161,15 @@ def cover_boxes(page, page_text: str, ocr_lines=()):
     def remaining():
         # A reading with its unit ("80.00 psi") is not a price, so it is left
         # out of the check as well as left visible.
-        kept = [" ".join(word for wi, (_, word) in enumerate(words)
-                         if (li, wi) not in covered and not reading(li, wi))
-                for li, words in enumerate(lines)]
+        kept = []
+        for li, words in enumerate(lines):
+            left = [(wi, word) for wi, (_, word) in enumerate(words)
+                    if (li, wi) not in covered and not reading(li, wi)]
+            # A price line whose amounts are all covered is done: its label
+            # ("Invoice total:") must not claim a number further down.
+            if len(left) < len(words) and not any(_DIGIT.search(word) for _, word in left):
+                continue
+            kept.append(" ".join(word for _, word in left))
         return "\n".join((*kept, *picture_left))
 
     if page_has_price(remaining()):
