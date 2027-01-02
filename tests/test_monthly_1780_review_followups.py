@@ -224,3 +224,13 @@ def test_an_amount_that_names_its_currency_is_covered():
     with pdf:
         boxes = cover_boxes(page, page.get_text())
         assert _boxed(boxes, _word(page, "500.00")) and _boxed(boxes, _word(page, "75.00"))
+
+
+def test_old_ocr_boxes_go_when_the_ai_reader_reads_a_footer_only_page(monkeypatch, tmp_path):
+    content = _ingest(monkeypatch, tmp_path, _pdf(("Page 1 of 1", "Other page text that was read")))
+    content = replace(content, source=replace(content.source, page_texts=("Page 1 of 1", "Other page text that was read")),
+                      ocr_spans=((1, 0, 11, 0.9, (0.0, 0.0, 50.0, 10.0)), (2, 0, 5, 0.9, (0.0, 0.0, 50.0, 10.0))))
+    monkeypatch.setattr(reader, "configured", lambda: True)
+    filled, _ = ai_read.read_unread_pages(PROFILE, content, ask=lambda *a: "USD 500.00\nService report")
+    assert filled.source.page_texts[0].startswith("USD 500.00")
+    assert [span[0] for span in filled.ocr_spans] == [2]

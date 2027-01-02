@@ -103,7 +103,10 @@ def read_unread_pages(profile, content, *, ask=None):
     updated = replace(source, page_texts=tuple(texts),
                       notices=tuple(dict.fromkeys((*source.notices, *notices))))
     updated = _fill_empty_facts(updated, profile, content, read)
-    return replace(content, source=updated), tuple(notices)
+    # OCR boxes point into the old text: a page the AI reader read again has
+    # none, so a price on it can't be taken as covered by an old box.
+    spans = tuple(span for span in content.ocr_spans if span[0] not in read)
+    return replace(content, source=updated, ocr_spans=spans), tuple(notices)
 
 
 def _fill_empty_facts(source, profile, content, read=()):
