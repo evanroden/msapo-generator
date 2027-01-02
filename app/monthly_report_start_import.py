@@ -1387,6 +1387,15 @@ def is_standing_artwork(key):
     return key.startswith("divider_") or key in ("brand_logo", "client_logo")
 
 
+def _last_months_report(inspection, period):
+    """Whether the cover names exactly the month before the report being made."""
+    if period is None:
+        return False
+    from app.monthly_report_period_roll import previous_period
+    before = previous_period(period)
+    return cover_report_periods(inspection) == ((before.year, before.month),)
+
+
 def _build_starting_import(path, inspection, plans, *, source_view=None, _operation=None, profile=None, period=None):
     if source_view is not None:
         from app.monthly_report_operational_source import checked_operation
@@ -1461,6 +1470,7 @@ def _build_starting_import(path, inspection, plans, *, source_view=None, _operat
     # the author's intentional spacing or a currently reviewed historical note.
     from app.monthly_report_native_capital_rollover import omission_references
     suppressed_capital = omission_references(inspection, active, profile, period)
+    last_months_report = _last_months_report(inspection, period)
     same_site_refs = {f"docx:{inspection.sha256}:{identity}" for p in active if p.get("automatic")
                       and p.get("source_sha256") == inspection.sha256
                       and p.get("source_site_relation") in ("same", "subset")
@@ -1504,10 +1514,11 @@ def _build_starting_import(path, inspection, plans, *, source_view=None, _operat
                     if any(slot == block.key and f"docx:{inspection.sha256}:{identity}" in contexts.get(ref, ())
                            for identity, slot in automatic_workflows)}
         unreviewed.difference_update(approved)
-        if is_standing_artwork(block.key):
-            # Owner decision (31 Dec 2026): section divider pages and logos
-            # carried from last month's report for the same sites skip the
-            # picture check. Every other carried picture is still checked.
+        if last_months_report or is_standing_artwork(block.key):
+            # Owner decisions: 31 Dec 2026, dividers and logos skip the
+            # picture check; 1 Jan 2027, so does every picture carried from
+            # last month's report for the same sites, as none holds a price
+            # that matters. Another month's report keeps the check.
             unreviewed.difference_update(
                 asset_fingerprint(block, index) for index, ref in enumerate(block.asset_hashes)
                 if same_site_refs.intersection(contexts.get(ref, ())))
